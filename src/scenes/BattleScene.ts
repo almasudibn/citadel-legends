@@ -1,0 +1,873 @@
+import Phaser from 'phaser';
+import { soundEngine, type SfxName } from '../audio';
+import { FACTION_INFO, HERO_MAP, computeFactionSynergy, getHeroStats } from '../data/heroes';
+import { ENEMY_MAP, getStageDef } from '../data/stages';
+import type {
+  BattleHeroSnapshot,
+  BattleResult,
+  SaveState,
+  StageDef,
+  UltimateDef,
+} from '../types';
+
+// 2 Frontline + 3 Backline diamond formation coordinates (1280x720 landscape)
+const PLAYER_SLOTS: Array<{ x: number; y: number }> = [
+  { x: 420, y: 278 }, // 0: Front-Top
+  { x: 420, y: 428 }, // 1: Front-Bot
+  { x: 248, y: 218 }, // 2: Back-Top
+  { x: 214, y: 354 }, // 3: Back-Mid
+  { x: 248, y: 486 }, // 4: Back-Bot
+];
+
+const ENEMY_SLOTS: Array<{ x: number; y: number }> = [
+  { x: 860, y: 278 }, // 0: Front-Top
+  { x: 860, y: 428 }, // 1: Front-Bot
+  { x: 1032, y: 218 }, // 2: Back-Top
+  { x: 1066, y: 354 }, // 3: Back-Mid
+  { x: 1032, y: 486 }, // 4: Back-Bot
+];
+
+interface CombatUnit {
+  uid: string;
+  team: 'player' | 'enemy';
+  slot: number;
+  defId: string;
+  name: string;
+  spriteKey: string;
+  role: string;
+  isBoss: boolean;
+  scale: number;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  defense: number;
+  atkSpeed: number;
+  range: number;
+  moveSpeed: number;
+  critChance: number;
+  energy: number;
+  attackCooldownMs: number;
+  stunMs: number;
+  atkBuffMs: number;
+  poisonMs: number;
+  poisonTickMs: number;
+  poisonDmg: number;
+  alive: boolean;
+  projectileVfx?: string;
+  hitVfx: string;
+  ultimate?: UltimateDef;
+  damageDealt: number;
+  healingDone: number;
+  container: Phaser.GameObjects.Container;
+  shadow: Phaser.GameObjects.Ellipse;
+  sprite: Phaser.GameObjects.Sprite;
+  hpBarBg: Phaser.GameObjects.Rectangle;
+  hpBarFill: Phaser.GameObjects.Rectangle;
+  enBarFill: Phaser.GameObjects.Rectangle;
+  statusText: Phaser.GameObjects.Text;
+}
+
+export class BattleScene extends Phaser.Scene {
+  public mode: 'preview' | 'fighting' | 'ended' = 'preview';
+  private saveRef: SaveState | null = null;
+  private currentStage: StageDef = getStageDef(1);
+  private units: CombatUnit[] = [];
+  private envGroup!: Phaser.GameObjects.Group;
+  private battleElapsedMs = 0;
+  private maxBattleTimeMs = 90000;
+  private lastHudEmit = 0;
+
+  constructor() {
+    super({ key: 'BattleScene' });
+  }
+
+  public create(): void {
+    this.envGroup = this.add.group();
+    this.cameras.main.setBackgroundColor('#14100d');
+
+    // Expose scene hook for UI layer
+    (window as unknown as { __battleScene?: BattleScene }).__battleScene = this;
+    window.dispatchEvent(new CustomEvent('citadel:scene-ready'));
+  }
+
+  public loadPreview(save: SaveState): void {
+    this.saveRef = save;
+    this.currentStage = getStageDef(save.selectedStage);
+    this.mode = 'preview';
+    this.battleElapsedMs = 0;
+    this.clearArena();
+    this.buildEnvironment(this.currentStage, save);
+    this.spawnAllUnits(save, this.currentStage);
+    this.emitHudSnapshot(true);
+  }
+
+  public startBattle(save: SaveState): void {
+    this.saveRef = save;
+    this.currentStage = getStageDef(save.selectedStage);
+    if (this.mode !== 'preview' || this.units.length === 0) {
+      this.clearArena();
+      this.buildEnvironment(this.currentStage, save);
+      this.spawnAllUnits(save, this.currentStage);
+    }
+    this.mode = 'fighting';
+    this.battleElapsedMs = 0;
+    soundEngine.play(this.currentStage.isBossStage ? 'boss_horn' : 'rally_cry');
+    this.showBanner(
+      this.currentStage.isBossStage ? `BOSS BATTLE: ${this.currentStage.name.toUpperCase()}` : 'BATTLE START!',
+      this.currentStage.isBossStage ? '#ff6454' : '#f5d27a'
+    );
+    this.emitHudSnapshot(true);
+  }
+
+  public triggerHeroUltimate(slot: number): boolean {
+    if (this.mode !== 'fighting') return false;
+    const unit = this.units.find((u) => u.team === 'player' && u.slot === slot && u.alive);
+    if (!unit || unit.energy < 100 || unit.stunMs > 0 || !unit.ultimate) return false;
+    this.castUltimate(unit);
+    return true;
+  }
+
+  private clearArena(): void {
+    this.tweens.killAll();
+    if (this.envGroup) {
+      this.envGroup.clear(true, true);
+    }
+    for (const u of this.units) {
+      u.container.destroy();
+    }
+    this.units = [];
+  }
+
+  private buildEnvironment(stage: StageDef, save: SaveState): void {
+    const { width, height } = this.scale;
+    const tileTex = `tile_${stage.tileKey}`;
+
+    // Tiled ground across full arena
+    if (this.textures.exists(tileTex)) {
+      const tileSprite = this.add.tileSprite(width / 2, height / 2, width, height, tileTex);
+      tileSprite.setDepth(0);
+      tileSprite.setAlpha(0.92);
+      this.envGroup.add(tileSprite);
+    }
+
+    // Atmospheric top & bottom cinematic vignette bars
+    const topGrad = this.add.rectangle(width / 2, 54, width, 108, 0x0d0a08, 0.72).setDepth(2);
+    const botGrad = this.add.rectangle(width / 2, height - 72, width, 144, 0x0d0a08, 0.76).setDepth(2);
+    this.envGroup.add(topGrad);
+    this.envGroup.add(botGrad);
+
+    // Subtle battlefield center line & formation circles
+    const centerLine = this.add.rectangle(width / 2, 355, 3, 330, 0xf5d27a, 0.14).setDepth(3);
+    this.envGroup.add(centerLine);
+
+    if (this.mode === 'preview') {
+      for (const pos of PLAYER_SLOTS) {
+        const ring = this.add.ellipse(pos.x, pos.y + 34, 72, 24, 0x38c775, 0.16).setStrokeStyle(2, 0x62e897, 0.45).setDepth(4);
+        this.envGroup.add(ring);
+      }
+      for (const pos of ENEMY_SLOTS) {
+        const ring = this.add.ellipse(pos.x, pos.y + 34, 72, 24, 0xe05347, 0.14).setStrokeStyle(2, 0xf07167, 0.35).setDepth(4);
+        this.envGroup.add(ring);
+      }
+    }
+
+    // Player Citadel on far left (based on dominant faction)
+    const syn = computeFactionSynergy(save.formation);
+    const playerCitadelKey = syn.faction ? FACTION_INFO[syn.faction].citadel : 'citadel_nusantara';
+    if (this.textures.exists(playerCitadelKey)) {
+      const leftCit = this.add.image(82, 340, playerCitadelKey).setScale(1.15).setDepth(8).setAlpha(0.92);
+      this.envGroup.add(leftCit);
+    }
+
+    // Enemy Citadel on far right
+    if (this.textures.exists(stage.citadelKey)) {
+      const rightCit = this.add.image(width - 82, 340, stage.citadelKey).setScale(1.15).setFlipX(true).setDepth(8).setAlpha(0.92);
+      this.envGroup.add(rightCit);
+    }
+
+    // Decorative battlefield props along top & bottom edges
+    const propCoords = [
+      { x: 320, y: 156 },
+      { x: 640, y: 148 },
+      { x: 960, y: 156 },
+      { x: 540, y: 556 },
+      { x: 760, y: 556 },
+    ];
+    propCoords.forEach((pt, idx) => {
+      const pk = stage.propKeys[idx % stage.propKeys.length];
+      if (pk && this.textures.exists(pk)) {
+        const img = this.add.image(pt.x, pt.y, pk).setScale(0.45).setDepth(6).setAlpha(0.82);
+        this.envGroup.add(img);
+      }
+    });
+  }
+
+  private spawnAllUnits(save: SaveState, stage: StageDef): void {
+    const syn = computeFactionSynergy(save.formation);
+    const hpSynMult = 1 + syn.hpPct / 100;
+    const atkSynMult = 1 + syn.atkPct / 100;
+
+    // Spawn player heroes
+    save.formation.forEach((heroId, slot) => {
+      if (!heroId) return;
+      const def = HERO_MAP[heroId];
+      const owned = save.roster[heroId];
+      if (!def || !owned) return;
+
+      const stats = getHeroStats(def, owned);
+      const maxHp = Math.round(stats.maxHp * hpSynMult);
+      const atk = Math.round(stats.atk * atkSynMult);
+      const pos = PLAYER_SLOTS[slot];
+
+      const unit = this.createCombatUnit({
+        uid: `p_${slot}_${heroId}`,
+        team: 'player',
+        slot,
+        defId: def.id,
+        name: def.name,
+        spriteKey: def.spriteKey,
+        role: def.role,
+        isBoss: false,
+        scale: def.rarity === 'Legendary' ? 0.9 : 0.82,
+        x: pos.x,
+        y: pos.y,
+        maxHp,
+        atk,
+        defense: stats.defense,
+        atkSpeed: def.atkSpeed,
+        range: def.range,
+        moveSpeed: def.moveSpeed,
+        critChance: def.critChance,
+        projectileVfx: def.projectileVfx,
+        hitVfx: def.hitVfx,
+        ultimate: def.ultimate,
+      });
+      this.units.push(unit);
+    });
+
+    // Spawn stage enemies
+    stage.enemies.forEach((es, idx) => {
+      const def = ENEMY_MAP[es.enemyId];
+      if (!def) return;
+      const lvlMult = 1 + (es.level - 1) * 0.14;
+      const maxHp = Math.round(def.baseHp * lvlMult);
+      const atk = Math.round(def.baseAtk * lvlMult);
+      const defense = Math.round(def.baseDef * lvlMult);
+      const pos = ENEMY_SLOTS[es.slot] || ENEMY_SLOTS[idx % 5];
+
+      const unit = this.createCombatUnit({
+        uid: `e_${es.slot}_${es.enemyId}_${idx}`,
+        team: 'enemy',
+        slot: es.slot,
+        defId: def.id,
+        name: def.name,
+        spriteKey: def.spriteKey,
+        role: def.role,
+        isBoss: Boolean(def.isBoss),
+        scale: (def.scale || 1.0) * 0.82,
+        x: pos.x,
+        y: pos.y,
+        maxHp,
+        atk,
+        defense,
+        atkSpeed: def.atkSpeed,
+        range: def.range,
+        moveSpeed: def.moveSpeed,
+        critChance: def.isBoss ? 0.2 : 0.1,
+        projectileVfx: def.projectileVfx,
+        hitVfx: def.hitVfx,
+        ultimate: def.ultimate,
+      });
+      this.units.push(unit);
+    });
+  }
+
+  private createCombatUnit(cfg: {
+    uid: string;
+    team: 'player' | 'enemy';
+    slot: number;
+    defId: string;
+    name: string;
+    spriteKey: string;
+    role: string;
+    isBoss: boolean;
+    scale: number;
+    x: number;
+    y: number;
+    maxHp: number;
+    atk: number;
+    defense: number;
+    atkSpeed: number;
+    range: number;
+    moveSpeed: number;
+    critChance: number;
+    projectileVfx?: string;
+    hitVfx: string;
+    ultimate?: UltimateDef;
+  }): CombatUnit {
+    const container = this.add.container(cfg.x, cfg.y);
+    container.setDepth(20 + Math.round(cfg.y));
+
+    const shadow = this.add.ellipse(0, 42, cfg.isBoss ? 76 : 54, cfg.isBoss ? 22 : 16, 0x000000, 0.44);
+    const sprite = this.add.sprite(0, 0, `${cfg.spriteKey}_sheet`, 0);
+    sprite.setScale(cfg.scale);
+    if (cfg.team === 'enemy') {
+      sprite.setFlipX(true);
+    }
+    if (this.anims.exists(`${cfg.spriteKey}_idle`)) {
+      sprite.play(`${cfg.spriteKey}_idle`);
+    }
+
+    const barWidth = cfg.isBoss ? 78 : 56;
+    const barY = cfg.isBoss ? -64 : -54;
+    const hpBarBg = this.add.rectangle(0, barY, barWidth + 2, 10, 0x100d0a, 0.9);
+    const hpColor = cfg.team === 'player' ? 0x38c775 : cfg.isBoss ? 0xff4757 : 0xe05347;
+    const hpBarFill = this.add.rectangle(-barWidth / 2, barY - 1.5, barWidth, 5, hpColor).setOrigin(0, 0.5);
+    const enBarFill = this.add.rectangle(-barWidth / 2, barY + 3, 0, 3, 0x3bb4f2).setOrigin(0, 0.5);
+
+    const statusText = this.add
+      .text(0, barY - 14, cfg.isBoss ? '👑 BOSS' : '', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '11px',
+        fontStyle: 'bold',
+        color: '#f5d27a',
+        stroke: '#000000',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5);
+
+    container.add([shadow, sprite, hpBarBg, hpBarFill, enBarFill, statusText]);
+
+    return {
+      ...cfg,
+      hp: cfg.maxHp,
+      energy: cfg.team === 'player' ? 20 : 0,
+      attackCooldownMs: 350 + Math.random() * 250,
+      stunMs: 0,
+      atkBuffMs: 0,
+      poisonMs: 0,
+      poisonTickMs: 0,
+      poisonDmg: 0,
+      alive: true,
+      damageDealt: 0,
+      healingDone: 0,
+      container,
+      shadow,
+      sprite,
+      hpBarBg,
+      hpBarFill,
+      enBarFill,
+      statusText,
+    };
+  }
+
+  public update(_time: number, rawDelta: number): void {
+    if (this.mode !== 'fighting' || !this.saveRef) return;
+
+    const speedMult = this.saveRef.battleSpeed;
+    const dt = Math.min(rawDelta, 50) * speedMult;
+    this.battleElapsedMs += dt;
+
+    // Check timeout
+    if (this.battleElapsedMs >= this.maxBattleTimeMs) {
+      this.finishBattle(false);
+      return;
+    }
+
+    const players = this.units.filter((u) => u.team === 'player' && u.alive);
+    const enemies = this.units.filter((u) => u.team === 'enemy' && u.alive);
+
+    if (enemies.length === 0) {
+      this.finishBattle(true);
+      return;
+    }
+    if (players.length === 0) {
+      this.finishBattle(false);
+      return;
+    }
+
+    for (const unit of this.units) {
+      if (!unit.alive) continue;
+
+      // Status timers
+      if (unit.atkBuffMs > 0) unit.atkBuffMs = Math.max(0, unit.atkBuffMs - dt);
+      if (unit.poisonMs > 0) {
+        unit.poisonMs = Math.max(0, unit.poisonMs - dt);
+        unit.poisonTickMs -= dt;
+        if (unit.poisonTickMs <= 0) {
+          unit.poisonTickMs = 900;
+          this.applyDamage(null, unit, unit.poisonDmg, false, true);
+          if (!unit.alive) continue;
+        }
+      }
+
+      if (unit.stunMs > 0) {
+        unit.stunMs = Math.max(0, unit.stunMs - dt);
+        unit.statusText.setText('❄️ STUNNED');
+        continue;
+      } else {
+        unit.statusText.setText(
+          unit.atkBuffMs > 0 ? '⚔️ +ATK' : unit.poisonMs > 0 ? '☠️ POISON' : unit.isBoss ? '👑 BOSS' : ''
+        );
+      }
+
+      // Auto-Ultimate for players (if enabled) and for enemies/bosses
+      if (unit.energy >= 100 && unit.ultimate) {
+        if (unit.team === 'enemy' || this.saveRef.autoUltimate) {
+          this.castUltimate(unit);
+          continue;
+        }
+      }
+
+      const foes = unit.team === 'player' ? enemies : players;
+      const target = this.pickTarget(unit, foes);
+      if (!target) continue;
+
+      // Face target
+      unit.sprite.setFlipX(target.x < unit.x);
+
+      const dx = target.x - unit.x;
+      const dy = target.y - unit.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > unit.range) {
+        const step = (unit.moveSpeed * dt) / 1000;
+        unit.x += (dx / dist) * step;
+        unit.y += (dy / dist) * step;
+        unit.x = Phaser.Math.Clamp(unit.x, 150, 1130);
+        unit.y = Phaser.Math.Clamp(unit.y, 175, 525);
+        unit.container.setPosition(unit.x, unit.y);
+        unit.container.setDepth(20 + Math.round(unit.y));
+      } else {
+        unit.attackCooldownMs -= dt;
+        if (unit.attackCooldownMs <= 0) {
+          unit.attackCooldownMs = 1000 / unit.atkSpeed;
+          this.performBasicAttack(unit, target);
+        }
+      }
+    }
+
+    // Throttle React/DOM HUD sync to ~15 FPS for 60 FPS Android performance
+    if (_time - this.lastHudEmit > 66) {
+      this.lastHudEmit = _time;
+      this.emitHudSnapshot(false);
+    }
+  }
+
+  private pickTarget(unit: CombatUnit, foes: CombatUnit[]): CombatUnit | null {
+    if (foes.length === 0) return null;
+    // Assassins prefer backline / lowest HP
+    if (unit.role === 'Assassin') {
+      return foes.reduce((best, f) => (f.hp < best.hp ? f : best), foes[0]);
+    }
+    // Nearest foe
+    let nearest = foes[0];
+    let bestD = Infinity;
+    for (const f of foes) {
+      const d = Phaser.Math.Distance.Between(unit.x, unit.y, f.x, f.y);
+      if (d < bestD) {
+        bestD = d;
+        nearest = f;
+      }
+    }
+    return nearest;
+  }
+
+  private performBasicAttack(attacker: CombatUnit, target: CombatUnit): void {
+    const atkAnim = `${attacker.spriteKey}_attack`;
+    const idleAnim = `${attacker.spriteKey}_idle`;
+    if (this.anims.exists(atkAnim)) {
+      attacker.sprite.play(atkAnim);
+      attacker.sprite.once('animationcomplete', () => {
+        if (attacker.alive && this.mode === 'fighting' && this.anims.exists(idleAnim)) {
+          attacker.sprite.play(idleAnim);
+        }
+      });
+    }
+
+    // Gain energy on attack
+    this.addEnergy(attacker, 15);
+
+    const buffMult = attacker.atkBuffMs > 0 ? 1.3 : 1.0;
+    const isCrit = Math.random() < attacker.critChance;
+    const rawDmg = attacker.atk * buffMult * (isCrit ? 1.6 : 1.0) * (0.94 + Math.random() * 0.12);
+
+    if (attacker.projectileVfx) {
+      soundEngine.play(attacker.projectileVfx === 'fx_arrow' || attacker.projectileVfx === 'fx_javelin' ? 'arrow_shot' : 'lightning');
+      this.fireProjectile(attacker, target, attacker.projectileVfx, () => {
+        if (target.alive && this.mode === 'fighting') {
+          this.applyDamage(attacker, target, rawDmg, isCrit, false);
+          this.spawnVfx(target.x, target.y, attacker.hitVfx, 0.72);
+        }
+      });
+    } else {
+      soundEngine.play('sword_clash');
+      this.applyDamage(attacker, target, rawDmg, isCrit, false);
+      this.spawnVfx(target.x, target.y, attacker.hitVfx, 0.72);
+    }
+  }
+
+  private castUltimate(caster: CombatUnit): void {
+    const ult = caster.ultimate;
+    if (!ult) return;
+
+    caster.energy = 0;
+    this.updateUnitBars(caster);
+
+    const atkAnim = `${caster.spriteKey}_attack`;
+    const idleAnim = `${caster.spriteKey}_idle`;
+    if (this.anims.exists(atkAnim)) {
+      caster.sprite.play(atkAnim);
+      caster.sprite.once('animationcomplete', () => {
+        if (caster.alive && this.mode === 'fighting' && this.anims.exists(idleAnim)) {
+          caster.sprite.play(idleAnim);
+        }
+      });
+    }
+
+    soundEngine.play((ult.sfxKey as SfxName) || 'rally_cry');
+    this.cameras.main.shake(180, caster.team === 'player' ? 0.006 : 0.005);
+    this.showBanner(
+      `${caster.name.toUpperCase()}: ${ult.name.toUpperCase()}!`,
+      caster.team === 'player' ? '#f5d27a' : '#ff6b6b'
+    );
+
+    const allies = this.units.filter((u) => u.team === caster.team && u.alive);
+    const foes = this.units.filter((u) => u.team !== caster.team && u.alive);
+    const buffMult = caster.atkBuffMs > 0 ? 1.3 : 1.0;
+
+    switch (ult.effect) {
+      case 'team_heal': {
+        for (const a of allies) {
+          const healAmt = Math.round(a.maxHp * ult.powerMultiplier);
+          this.applyHeal(caster, a, healAmt);
+          this.spawnVfx(a.x, a.y, ult.vfxKey, 0.9);
+        }
+        break;
+      }
+      case 'team_buff': {
+        for (const a of allies) {
+          a.atkBuffMs = Math.max(a.atkBuffMs, ult.durationMs || 6000);
+          this.applyHeal(caster, a, Math.round(a.maxHp * 0.14));
+          this.spawnVfx(a.x, a.y, ult.vfxKey, 0.9);
+        }
+        for (const f of foes) {
+          this.applyDamage(caster, f, caster.atk * buffMult * ult.powerMultiplier * 0.6, false, false);
+        }
+        break;
+      }
+      case 'aoe_damage': {
+        for (const f of foes) {
+          this.applyDamage(caster, f, caster.atk * buffMult * ult.powerMultiplier, true, false);
+          this.spawnVfx(f.x, f.y, ult.vfxKey, 1.05);
+        }
+        break;
+      }
+      case 'aoe_stun': {
+        for (const f of foes) {
+          this.applyDamage(caster, f, caster.atk * buffMult * ult.powerMultiplier, false, false);
+          f.stunMs = Math.max(f.stunMs, ult.durationMs || 1800);
+          this.spawnVfx(f.x, f.y, ult.vfxKey, 1.05);
+        }
+        break;
+      }
+      case 'aoe_poison': {
+        for (const f of foes) {
+          this.applyDamage(caster, f, caster.atk * buffMult * ult.powerMultiplier * 0.75, false, false);
+          f.poisonMs = ult.durationMs || 4500;
+          f.poisonTickMs = 800;
+          f.poisonDmg = Math.round(caster.atk * 0.45);
+          this.spawnVfx(f.x, f.y, ult.vfxKey, 0.95);
+        }
+        break;
+      }
+      case 'assassin_blink': {
+        const weakest = foes.reduce((b, f) => (f.hp < b.hp ? f : b), foes[0]);
+        if (weakest) {
+          caster.x = Phaser.Math.Clamp(weakest.x + (caster.team === 'player' ? -56 : 56), 160, 1120);
+          caster.y = weakest.y;
+          caster.container.setPosition(caster.x, caster.y);
+          caster.container.setDepth(20 + Math.round(caster.y));
+          this.applyDamage(caster, weakest, caster.atk * buffMult * ult.powerMultiplier, true, false);
+          this.spawnVfx(weakest.x, weakest.y, ult.vfxKey, 1.15);
+        }
+        break;
+      }
+      case 'single_burst':
+      default: {
+        const strongest = foes.reduce((b, f) => (f.hp > b.hp ? f : b), foes[0]);
+        if (strongest) {
+          this.applyDamage(caster, strongest, caster.atk * buffMult * ult.powerMultiplier, true, false);
+          this.spawnVfx(strongest.x, strongest.y, ult.vfxKey, 1.15);
+        }
+        break;
+      }
+    }
+
+    this.emitHudSnapshot(true);
+  }
+
+  private applyDamage(
+    attacker: CombatUnit | null,
+    target: CombatUnit,
+    rawDmg: number,
+    isCrit: boolean,
+    isPoison: boolean
+  ): void {
+    if (!target.alive) return;
+    const mitigation = isPoison ? 1 : 100 / (100 + target.defense * 0.65);
+    const dmg = Math.max(12, Math.round(rawDmg * mitigation));
+    target.hp = Math.max(0, target.hp - dmg);
+    if (attacker) {
+      attacker.damageDealt += dmg;
+    }
+
+    // Target gains energy when hit
+    this.addEnergy(target, 10);
+
+    // Hit flash
+    target.sprite.setTint(isPoison ? 0x66ff66 : 0xff7777);
+    this.time.delayedCall(90, () => {
+      if (target.alive) target.sprite.clearTint();
+    });
+
+    // Floating damage number
+    this.spawnFloatingText(
+      target.x + (Math.random() * 24 - 12),
+      target.y - 42,
+      isCrit ? `${dmg}!` : `${dmg}`,
+      isPoison ? '#69f0ae' : isCrit ? '#ffd54f' : '#ffffff',
+      isCrit ? 20 : 15
+    );
+
+    if (target.hp <= 0) {
+      this.killUnit(target);
+    } else {
+      this.updateUnitBars(target);
+    }
+  }
+
+  private applyHeal(healer: CombatUnit, target: CombatUnit, amount: number): void {
+    if (!target.alive) return;
+    const actual = Math.min(target.maxHp - target.hp, amount);
+    target.hp = Math.min(target.maxHp, target.hp + amount);
+    healer.healingDone += Math.max(0, actual);
+    this.updateUnitBars(target);
+    this.spawnFloatingText(target.x, target.y - 46, `+${amount}`, '#52f294', 16);
+  }
+
+  private addEnergy(unit: CombatUnit, delta: number): void {
+    unit.energy = Math.min(100, unit.energy + delta);
+    this.updateUnitBars(unit);
+  }
+
+  private updateUnitBars(unit: CombatUnit): void {
+    const barW = unit.isBoss ? 76 : 54;
+    unit.hpBarFill.width = Math.max(0, barW * (unit.hp / unit.maxHp));
+    unit.enBarFill.width = Math.max(0, barW * (unit.energy / 100));
+    unit.enBarFill.setFillStyle(unit.energy >= 100 ? 0xffd54f : 0x3bb4f2);
+  }
+
+  private killUnit(unit: CombatUnit): void {
+    unit.alive = false;
+    this.spawnVfx(unit.x, unit.y, 'fx_dust_step', 0.9);
+    this.tweens.add({
+      targets: unit.container,
+      alpha: 0,
+      y: unit.y + 18,
+      duration: 280,
+      onComplete: () => {
+        unit.container.setVisible(false);
+      },
+    });
+  }
+
+  private fireProjectile(
+    from: CombatUnit,
+    to: CombatUnit,
+    fxKey: string,
+    onImpact: () => void
+  ): void {
+    if (!this.textures.exists(fxKey)) {
+      onImpact();
+      return;
+    }
+    const proj = this.add.sprite(from.x, from.y - 8, fxKey, 0).setScale(0.45).setDepth(600);
+    if (this.anims.exists(`${fxKey}_play`)) {
+      proj.play(`${fxKey}_play`);
+    }
+    proj.setRotation(Phaser.Math.Angle.Between(from.x, from.y, to.x, to.y));
+    const speed = this.saveRef?.battleSpeed || 1;
+    const dist = Phaser.Math.Distance.Between(from.x, from.y, to.x, to.y);
+    const dur = Math.max(110, Math.min(340, (dist / 1.15) / speed));
+    this.tweens.add({
+      targets: proj,
+      x: to.x,
+      y: to.y - 6,
+      duration: dur,
+      onComplete: () => {
+        proj.destroy();
+        onImpact();
+      },
+    });
+  }
+
+  private spawnVfx(x: number, y: number, fxKey: string, scale = 0.85): void {
+    if (!this.textures.exists(fxKey)) return;
+    const sp = this.add.sprite(x, y - 6, fxKey, 0).setScale(scale).setDepth(700);
+    if (this.anims.exists(`${fxKey}_play`)) {
+      sp.play(`${fxKey}_play`);
+      sp.once('animationcomplete', () => sp.destroy());
+    } else {
+      this.time.delayedCall(260, () => sp.destroy());
+    }
+  }
+
+  private spawnFloatingText(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    fontSize: number
+  ): void {
+    const t = this.add
+      .text(x, y, text, {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: `${fontSize}px`,
+        fontStyle: 'bold',
+        color,
+        stroke: '#000000',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setDepth(800);
+    this.tweens.add({
+      targets: t,
+      y: y - 36,
+      alpha: 0,
+      duration: 620,
+      ease: 'Cubic.Out',
+      onComplete: () => t.destroy(),
+    });
+  }
+
+  private showBanner(text: string, color: string): void {
+    const { width } = this.scale;
+    const banner = this.add
+      .text(width / 2, 134, text, {
+        fontFamily: 'Georgia, serif',
+        fontSize: '26px',
+        fontStyle: 'bold',
+        color,
+        stroke: '#140e09',
+        strokeThickness: 6,
+      })
+      .setOrigin(0.5)
+      .setDepth(900)
+      .setScale(0.75);
+
+    this.tweens.add({
+      targets: banner,
+      scale: 1.05,
+      duration: 180,
+      ease: 'Back.Out',
+      onComplete: () => {
+        this.tweens.add({
+          targets: banner,
+          alpha: 0,
+          y: 112,
+          delay: 680,
+          duration: 320,
+          onComplete: () => banner.destroy(),
+        });
+      },
+    });
+  }
+
+  private finishBattle(victory: boolean): void {
+    if (this.mode === 'ended') return;
+    this.mode = 'ended';
+    soundEngine.play(victory ? 'victory' : 'defeat');
+
+    // Winners play Row 2 Victory animation!
+    const winTeam = victory ? 'player' : 'enemy';
+    for (const u of this.units) {
+      if (u.alive && u.team === winTeam && this.anims.exists(`${u.spriteKey}_victory`)) {
+        u.sprite.play(`${u.spriteKey}_victory`);
+      }
+    }
+
+    const firstClear = Boolean(victory && this.saveRef && this.currentStage.id > this.saveRef.highestStage);
+    const rewardGold = victory
+      ? Math.round(this.currentStage.rewardGold * (firstClear ? 1.5 : 0.65))
+      : Math.round(this.currentStage.rewardGold * 0.2);
+    const rewardGems = firstClear ? this.currentStage.rewardGems : victory ? 15 : 0;
+    const rewardShards = victory
+      ? Math.round(this.currentStage.rewardShards * (firstClear ? 1.4 : 0.6))
+      : Math.round(this.currentStage.rewardShards * 0.2);
+
+    const damageReport = this.units
+      .filter((u) => u.team === 'player')
+      .map((u) => ({
+        heroId: u.defId,
+        name: u.name,
+        spriteKey: u.spriteKey,
+        damageDealt: u.damageDealt,
+        healingDone: u.healingDone,
+        alive: u.alive,
+      }));
+
+    const result: BattleResult = {
+      victory,
+      stageId: this.currentStage.id,
+      durationSec: Math.round(this.battleElapsedMs / 1000),
+      rewardGold,
+      rewardGems,
+      rewardShards,
+      firstClear,
+      damageReport,
+    };
+
+    this.emitHudSnapshot(true);
+    this.time.delayedCall(750, () => {
+      window.dispatchEvent(new CustomEvent('citadel:battle-ended', { detail: result }));
+    });
+  }
+
+  private emitHudSnapshot(force: boolean): void {
+    if (!force && this.mode === 'preview') return;
+    const heroes: BattleHeroSnapshot[] = this.units
+      .filter((u) => u.team === 'player')
+      .sort((a, b) => a.slot - b.slot)
+      .map((u) => {
+        const def = HERO_MAP[u.defId];
+        return {
+          slot: u.slot,
+          heroId: u.defId,
+          name: u.name,
+          spriteKey: u.spriteKey,
+          faction: def?.faction || 'universal',
+          role: def?.role || 'Warrior',
+          rarity: def?.rarity || 'Rare',
+          hp: u.hp,
+          maxHp: u.maxHp,
+          energy: Math.round(u.energy),
+          alive: u.alive,
+          ultimateName: u.ultimate?.name || 'Ultimate',
+        };
+      });
+
+    window.dispatchEvent(
+      new CustomEvent('citadel:hud-update', {
+        detail: {
+          mode: this.mode,
+          elapsedSec: Math.floor(this.battleElapsedMs / 1000),
+          remainingSec: Math.max(0, Math.ceil((this.maxBattleTimeMs - this.battleElapsedMs) / 1000)),
+          heroes,
+        },
+      })
+    );
+  }
+}

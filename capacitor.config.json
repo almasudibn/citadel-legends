@@ -1,0 +1,11 @@
+{
+  "appId": "com.citadellegends.game",
+  "appName": "Citadel Legends",
+  "webDir": "www",
+  "backgroundColor": "#14100d",
+  "android": {
+    "backgroundColor": "#14100d",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": true
+  }
+}
