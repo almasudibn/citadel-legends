@@ -690,14 +690,21 @@ export function getStageDef(stageId: number): StageDef {
   const floor = stageId - 15;
   const lvl = 27 + floor * 2;
   const isBoss = floor % 3 === 0;
+  const towerMaps = ['alpine_citadel', 'sultan_dunes', 'imperial_siege', 'mountain_pass', 'grand_empire'];
+  const towerTiles: Array<'grass' | 'sand' | 'volcanic' | 'highland' | 'road'> = [
+    'highland',
+    'sand',
+    'road',
+    'volcanic',
+  ];
   return {
     id: stageId,
     chapter: 6,
     stageInChapter: floor,
     name: isBoss ? `Tower Boss Floor ${floor}` : `Citadel Tower Floor ${floor}`,
     chapterName: 'Endless Citadel Tower',
-    mapKey: 'grand_empire',
-    tileKey: floor % 2 === 0 ? 'volcanic' : 'highland',
+    mapKey: towerMaps[(floor - 1) % towerMaps.length],
+    tileKey: towerTiles[(floor - 1) % towerTiles.length],
     propKeys: ['tombstone', 'spike_trap'],
     citadelKey: 'enemy_fortress',
     isBossStage: isBoss,

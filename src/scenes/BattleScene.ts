@@ -313,9 +313,9 @@ export class BattleScene extends Phaser.Scene {
     const shadow = this.add.ellipse(0, 42, cfg.isBoss ? 76 : 54, cfg.isBoss ? 22 : 16, 0x000000, 0.44);
     const sprite = this.add.sprite(0, 0, `${cfg.spriteKey}_sheet`, 0);
     sprite.setScale(cfg.scale);
-    if (cfg.team === 'enemy') {
-      sprite.setFlipX(true);
-    }
+    // Player sheets are drawn facing right; enemy sheets are drawn facing left.
+    // So both start unflipped to face each other cleanly!
+    sprite.setFlipX(false);
     if (this.anims.exists(`${cfg.spriteKey}_idle`)) {
       sprite.play(`${cfg.spriteKey}_idle`);
     }
@@ -425,8 +425,10 @@ export class BattleScene extends Phaser.Scene {
       const target = this.pickTarget(unit, foes);
       if (!target) continue;
 
-      // Face target
-      unit.sprite.setFlipX(target.x < unit.x);
+      // Face target (player sheets default right, enemy sheets default left)
+      const wantFaceRight = target.x >= unit.x;
+      const defaultFacesRight = unit.team === 'player';
+      unit.sprite.setFlipX(wantFaceRight !== defaultFacesRight);
 
       const dx = target.x - unit.x;
       const dy = target.y - unit.y;

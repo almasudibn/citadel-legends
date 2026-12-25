@@ -35,6 +35,10 @@ export class UIController {
   private lastResult: BattleResult | null = null;
   private toastTimer: number | null = null;
   private toastMsg = '';
+  private heroOrderCache: string[] = [];
+  private lastUpgradedHeroId: string | null = null;
+  private lastUpgradeDelta = '';
+  private upgradeFlashTimer: number | null = null;
 
   constructor(root: HTMLElement, save: SaveState) {
     this.root = root;
@@ -110,6 +114,10 @@ export class UIController {
   }
 
   public render(): void {
+    // Preserve scroll position of any open modal across re-renders
+    const prevModalBody = this.root.querySelector('.modal-body') as HTMLElement | null;
+    const savedScrollTop = prevModalBody ? prevModalBody.scrollTop : 0;
+
     const stage = getStageDef(this.save.selectedStage);
     const squadPower = getSquadPower(this.save);
     const syn = computeFactionSynergy(this.save.formation);
@@ -157,6 +165,10 @@ export class UIController {
     const toastHtml = this.toastMsg ? `<div class="toast">${this.toastMsg}</div>` : '';
 
     this.root.innerHTML = `${topBarHtml}${timerHtml}${bottomBarHtml}${modalHtml}${toastHtml}`;
+    if (savedScrollTop > 0) {
+      const nextModalBody = this.root.querySelector('.modal-body') as HTMLElement | null;
+      if (nextModalBody) nextModalBody.scrollTop = savedScrollTop;
+    }
     this.bindEvents();
   }
 
@@ -271,13 +283,24 @@ export class UIController {
   }
 
   private renderHeroesModal(): string {
-    const ownedList = Object.values(this.save.roster).sort((a, b) => {
-      const ha = HERO_MAP[a.heroId];
-      const hb = HERO_MAP[b.heroId];
-      const pa = ha ? getHeroStats(ha, a).power : 0;
-      const pb = hb ? getHeroStats(hb, b).power : 0;
-      return pb - pa;
-    });
+    // Keep hero order stable while modal is open so upgraded cards never jump away
+    const allIds = Object.keys(this.save.roster);
+    if (
+      this.heroOrderCache.length !== allIds.length ||
+      this.heroOrderCache.some((id) => !this.save.roster[id])
+    ) {
+      this.heroOrderCache = [...allIds].sort((idA, idB) => {
+        const depA = this.save.formation.includes(idA) ? 1 : 0;
+        const depB = this.save.formation.includes(idB) ? 1 : 0;
+        if (depA !== depB) return depB - depA;
+        const ha = HERO_MAP[idA];
+        const hb = HERO_MAP[idB];
+        const pa = ha ? getHeroStats(ha, this.save.roster[idA]).power : 0;
+        const pb = hb ? getHeroStats(hb, this.save.roster[idB]).power : 0;
+        return pb - pa;
+      });
+    }
+    const ownedList = this.heroOrderCache.map((id) => this.save.roster[id]).filter(Boolean);
 
     const cards = ownedList
       .map((owned) => {
@@ -290,14 +313,16 @@ export class UIController {
         const canAscend = owned.stars < 5 && owned.shards >= starCost;
         const fac = FACTION_INFO[def.faction];
         const deployed = this.save.formation.includes(def.id);
+        const isJustUpgraded = this.lastUpgradedHeroId === def.id;
 
         return `
-          <div class="roster-card ${def.rarity}">
+          <div class="roster-card ${def.rarity} ${isJustUpgraded ? 'just-upgraded' : ''}">
+            ${isJustUpgraded && this.lastUpgradeDelta ? `<div class="lvlup-banner">⬆ ${this.lastUpgradeDelta}</div>` : ''}
             <div class="rc-head">
               <img src="assets/sprites/${def.spriteKey}.png" alt="${def.name}" />
               <div>
                 <div class="rc-name">${def.name} ${deployed ? '<span style="color:#52f294;font-size:10px">[IN SQUAD]</span>' : ''}</div>
-                <div class="rc-sub">${fac.badge} ${fac.name} • ${def.role} • Lv.${owned.level}</div>
+                <div class="rc-sub">${fac.badge} ${fac.name} • ${def.role} • <strong style="color:#ffd54f">Lv.${owned.level}</strong></div>
                 <div class="rc-stars">${'★'.repeat(owned.stars)}${'☆'.repeat(5 - owned.stars)} <span style="color:#b7a88e;font-size:10px">(${owned.shards} shards)</span></div>
               </div>
             </div>
@@ -474,7 +499,9 @@ export class UIController {
     const maxUnlocked = this.save.highestStage + 1;
     const stages = [...CAMPAIGN_STAGES];
     if (this.save.highestStage >= 15) {
-      stages.push(getStageDef(this.save.highestStage + 1));
+      for (let sid = 16; sid <= maxUnlocked; sid++) {
+        stages.push(getStageDef(sid));
+      }
     }
 
     const cards = stages
@@ -502,7 +529,7 @@ export class UIController {
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="modal-header">
-            <h2>🗺️ World Campaign (Cleared: ${this.save.highestStage} / 15+)</h2>
+            <h2>🗺️ World Campaign & Endless Tower (Cleared: ${this.save.highestStage})</h2>
             <button class="modal-close" data-action="close-modal">✕ Close</button>
           </div>
           <div class="modal-body">
@@ -583,6 +610,8 @@ export class UIController {
           this.render();
         } else if (act === 'open-heroes') {
           soundEngine.play('select');
+          this.heroOrderCache = [];
+          this.lastUpgradedHeroId = null;
           this.activeModal = 'heroes';
           this.render();
         } else if (act === 'open-formation') {
@@ -656,8 +685,23 @@ export class UIController {
     this.root.querySelectorAll('[data-levelup]').forEach((el) => {
       el.addEventListener('click', () => {
         const id = el.getAttribute('data-levelup')!;
+        const def = HERO_MAP[id];
+        const owned = this.save.roster[id];
+        const before = def && owned ? getHeroStats(def, owned) : null;
         if (levelUpHero(this.save, id)) {
           soundEngine.play('level_up');
+          const after = def && this.save.roster[id] ? getHeroStats(def, this.save.roster[id]) : null;
+          this.lastUpgradedHeroId = id;
+          this.lastUpgradeDelta =
+            before && after
+              ? `Lv.${this.save.roster[id].level}! +${after.maxHp - before.maxHp} HP • +${after.atk - before.atk} ATK • +${after.power - before.power} ⚡`
+              : `Lv.${this.save.roster[id]?.level || ''}!`;
+          if (this.upgradeFlashTimer) window.clearTimeout(this.upgradeFlashTimer);
+          this.upgradeFlashTimer = window.setTimeout(() => {
+            this.lastUpgradedHeroId = null;
+            this.lastUpgradeDelta = '';
+            if (this.activeModal === 'heroes') this.render();
+          }, 1500);
           this.render();
         }
       });
