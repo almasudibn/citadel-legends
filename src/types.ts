@@ -114,6 +114,8 @@ export interface SaveState {
   musicEnabled: boolean;
   sfxEnabled: boolean;
   totalBattlesWon: number;
+  raidBestDamage: number;
+  selectedRaidBoss: 'enemy_colossus' | 'enemy_wyvern';
 }
 
 export interface BattleHeroSnapshot {
@@ -139,6 +141,11 @@ export interface BattleResult {
   rewardGems: number;
   rewardShards: number;
   firstClear: boolean;
+  isBossRaid?: boolean;
+  raidBossName?: string;
+  totalRaidDamage?: number;
+  raidTier?: string;
+  isNewRaidRecord?: boolean;
   damageReport: Array<{
     heroId: string;
     name: string;

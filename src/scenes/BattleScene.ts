@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { soundEngine, type SfxName } from '../audio';
 import { FACTION_INFO, HERO_MAP, computeFactionSynergy, getHeroStats } from '../data/heroes';
 import { ENEMY_MAP, getStageDef } from '../data/stages';
+import { persistSave } from '../state';
 import type {
   BattleHeroSnapshot,
   BattleResult,
@@ -78,6 +79,11 @@ export class BattleScene extends Phaser.Scene {
   private battleElapsedMs = 0;
   private maxBattleTimeMs = 90000;
   private lastHudEmit = 0;
+  private selectedSwapSlot: number | null = null;
+  private swapHighlightRing: Phaser.GameObjects.Ellipse | null = null;
+  private isBossRaid = false;
+  private raidBossId: 'enemy_colossus' | 'enemy_wyvern' = 'enemy_colossus';
+  private raidTotalDamage = 0;
 
   constructor() {
     super({ key: 'BattleScene' });
@@ -96,20 +102,33 @@ export class BattleScene extends Phaser.Scene {
     this.saveRef = save;
     this.currentStage = getStageDef(save.selectedStage);
     this.mode = 'preview';
+    this.isBossRaid = false;
+    this.maxBattleTimeMs = 90000;
+    this.raidTotalDamage = 0;
+    this.selectedSwapSlot = null;
     this.battleElapsedMs = 0;
     this.clearArena();
     this.buildEnvironment(this.currentStage, save);
     this.spawnAllUnits(save, this.currentStage);
+    this.setupPreBattleSwapZones();
     this.emitHudSnapshot(true);
   }
 
   public startBattle(save: SaveState): void {
     this.saveRef = save;
     this.currentStage = getStageDef(save.selectedStage);
+    this.isBossRaid = false;
+    this.maxBattleTimeMs = 90000;
+    this.raidTotalDamage = 0;
+    this.selectedSwapSlot = null;
     if (this.mode !== 'preview' || this.units.length === 0) {
       this.clearArena();
       this.buildEnvironment(this.currentStage, save);
       this.spawnAllUnits(save, this.currentStage);
+    }
+    if (this.swapHighlightRing) {
+      this.swapHighlightRing.destroy();
+      this.swapHighlightRing = null;
     }
     this.mode = 'fighting';
     this.battleElapsedMs = 0;
@@ -119,6 +138,209 @@ export class BattleScene extends Phaser.Scene {
       this.currentStage.isBossStage ? '#ff6454' : '#f5d27a'
     );
     this.emitHudSnapshot(true);
+  }
+
+  public startBossRaid(save: SaveState, bossId: 'enemy_colossus' | 'enemy_wyvern'): void {
+    this.saveRef = save;
+    this.isBossRaid = true;
+    this.raidBossId = bossId;
+    this.maxBattleTimeMs = 60000;
+    this.raidTotalDamage = 0;
+    this.selectedSwapSlot = null;
+    this.mode = 'fighting';
+    this.battleElapsedMs = 0;
+
+    const raidStage: StageDef = {
+      id: 999,
+      chapter: 99,
+      stageInChapter: 1,
+      name: bossId === 'enemy_wyvern' ? 'Dread Wyvern Raid' : 'Siege Colossus Raid',
+      chapterName: '60s Boss Raid',
+      mapKey: 'grand_empire',
+      tileKey: bossId === 'enemy_wyvern' ? 'highland' : 'volcanic',
+      propKeys: ['tombstone', 'spike_trap'],
+      citadelKey: 'enemy_fortress',
+      isBossStage: true,
+      recommendedPower: 0,
+      rewardGold: 0,
+      rewardGems: 0,
+      rewardShards: 0,
+      enemies: [],
+    };
+    this.currentStage = raidStage;
+
+    this.clearArena();
+    this.buildEnvironment(raidStage, save);
+    this.spawnPlayerSquadOnly(save);
+    this.spawnRaidBoss(save, bossId);
+
+    soundEngine.play('boss_horn');
+    this.showBanner(
+      `60s BOSS RAID: ${bossId === 'enemy_wyvern' ? 'DREAD WYVERN' : 'SIEGE COLOSSUS'}!`,
+      '#ff6454'
+    );
+    this.emitHudSnapshot(true);
+  }
+
+  private setupPreBattleSwapZones(): void {
+    if (this.mode !== 'preview' || !this.saveRef) return;
+    const hint = this.add
+      .text(this.scale.width / 2, 130, '💡 Tap 2 heroes on the arena to swap Front / Back positions', {
+        fontFamily: 'system-ui, sans-serif',
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#f5d27a',
+        backgroundColor: '#14100dcc',
+        padding: { x: 12, y: 4 },
+      })
+      .setOrigin(0.5)
+      .setDepth(50);
+    this.envGroup.add(hint);
+
+    PLAYER_SLOTS.forEach((pos, slotIdx) => {
+      const zone = this.add
+        .zone(pos.x, pos.y, 112, 112)
+        .setInteractive({ useHandCursor: true })
+        .setDepth(400);
+      this.envGroup.add(zone);
+
+      zone.on('pointerdown', () => {
+        if (this.mode !== 'preview' || !this.saveRef) return;
+        this.handleArenaSlotTap(slotIdx);
+      });
+    });
+  }
+
+  private handleArenaSlotTap(slotIdx: number): void {
+    if (!this.saveRef) return;
+    if (this.selectedSwapSlot === null) {
+      this.selectedSwapSlot = slotIdx;
+      soundEngine.play('select');
+      const pos = PLAYER_SLOTS[slotIdx];
+      if (this.swapHighlightRing) this.swapHighlightRing.destroy();
+      this.swapHighlightRing = this.add
+        .ellipse(pos.x, pos.y + 42, 86, 30, 0xffd54f, 0.25)
+        .setStrokeStyle(3, 0xffd54f, 0.95)
+        .setDepth(15);
+      this.envGroup.add(this.swapHighlightRing);
+      this.tweens.add({
+        targets: this.swapHighlightRing,
+        scaleX: 1.12,
+        scaleY: 1.12,
+        duration: 420,
+        yoyo: true,
+        repeat: -1,
+      });
+      return;
+    }
+
+    if (this.selectedSwapSlot === slotIdx) {
+      this.selectedSwapSlot = null;
+      if (this.swapHighlightRing) {
+        this.swapHighlightRing.destroy();
+        this.swapHighlightRing = null;
+      }
+      soundEngine.play('select');
+      return;
+    }
+
+    // Swap the two slots!
+    const a = this.selectedSwapSlot;
+    const b = slotIdx;
+    const tmp = this.saveRef.formation[a];
+    this.saveRef.formation[a] = this.saveRef.formation[b];
+    this.saveRef.formation[b] = tmp;
+    persistSave(this.saveRef);
+    soundEngine.play('buff');
+
+    this.selectedSwapSlot = null;
+    this.loadPreview(this.saveRef);
+    this.spawnVfx(PLAYER_SLOTS[a].x, PLAYER_SLOTS[a].y, 'fx_dust_step', 0.75);
+    this.spawnVfx(PLAYER_SLOTS[b].x, PLAYER_SLOTS[b].y, 'fx_dust_step', 0.75);
+    window.dispatchEvent(new CustomEvent('citadel:formation-swapped'));
+  }
+
+  private spawnPlayerSquadOnly(save: SaveState): void {
+    const syn = computeFactionSynergy(save.formation);
+    const hpSynMult = 1 + syn.hpPct / 100;
+    const atkSynMult = 1 + syn.atkPct / 100;
+
+    save.formation.forEach((heroId, slot) => {
+      if (!heroId) return;
+      const def = HERO_MAP[heroId];
+      const owned = save.roster[heroId];
+      if (!def || !owned) return;
+
+      const stats = getHeroStats(def, owned);
+      const maxHp = Math.round(stats.maxHp * hpSynMult);
+      const atk = Math.round(stats.atk * atkSynMult);
+      const pos = PLAYER_SLOTS[slot];
+
+      const unit = this.createCombatUnit({
+        uid: `p_${slot}_${heroId}`,
+        team: 'player',
+        slot,
+        defId: def.id,
+        name: def.name,
+        spriteKey: def.spriteKey,
+        role: def.role,
+        isBoss: false,
+        scale: def.rarity === 'Legendary' ? 0.9 : 0.82,
+        x: pos.x,
+        y: pos.y,
+        maxHp,
+        atk,
+        defense: stats.defense,
+        atkSpeed: def.atkSpeed,
+        range: def.range,
+        moveSpeed: def.moveSpeed,
+        critChance: def.critChance,
+        projectileVfx: def.projectileVfx,
+        hitVfx: def.hitVfx,
+        ultimate: def.ultimate,
+      });
+      this.units.push(unit);
+    });
+  }
+
+  private spawnRaidBoss(save: SaveState, bossId: 'enemy_colossus' | 'enemy_wyvern'): void {
+    const def = ENEMY_MAP[bossId];
+    if (!def) return;
+    // Scale Boss ATK moderately to player's progression so 60s raid is thrilling
+    const avgLvl = Math.max(
+      1,
+      Math.round(
+        save.formation
+          .filter(Boolean)
+          .reduce((acc, id) => acc + (save.roster[id!]?.level || 1), 0) /
+          Math.max(1, save.formation.filter(Boolean).length)
+      )
+    );
+    const atkScale = 0.72 + avgLvl * 0.085;
+    const unit = this.createCombatUnit({
+      uid: `raid_boss_${bossId}`,
+      team: 'enemy',
+      slot: 0,
+      defId: def.id,
+      name: def.name,
+      spriteKey: def.spriteKey,
+      role: def.role,
+      isBoss: true,
+      scale: (def.scale || 1.35) * 0.98,
+      x: 880,
+      y: 354,
+      maxHp: 999999999,
+      atk: Math.round(def.baseAtk * atkScale),
+      defense: Math.round(def.baseDef * 0.55),
+      atkSpeed: def.atkSpeed,
+      range: def.range,
+      moveSpeed: def.moveSpeed * 0.85,
+      critChance: 0.16,
+      projectileVfx: def.projectileVfx,
+      hitVfx: def.hitVfx,
+      ultimate: def.ultimate,
+    });
+    this.units.push(unit);
   }
 
   public triggerHeroUltimate(slot: number): boolean {
@@ -372,7 +594,7 @@ export class BattleScene extends Phaser.Scene {
 
     // Check timeout
     if (this.battleElapsedMs >= this.maxBattleTimeMs) {
-      this.finishBattle(false);
+      this.finishBattle(this.isBossRaid ? true : false);
       return;
     }
 
@@ -384,7 +606,7 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     if (players.length === 0) {
-      this.finishBattle(false);
+      this.finishBattle(this.isBossRaid ? this.raidTotalDamage > 0 : false);
       return;
     }
 
@@ -625,6 +847,9 @@ export class BattleScene extends Phaser.Scene {
     if (attacker) {
       attacker.damageDealt += dmg;
     }
+    if (this.isBossRaid && target.team === 'enemy') {
+      this.raidTotalDamage += dmg;
+    }
 
     // Target gains energy when hit
     this.addEnergy(target, 10);
@@ -801,14 +1026,54 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
-    const firstClear = Boolean(victory && this.saveRef && this.currentStage.id > this.saveRef.highestStage);
-    const rewardGold = victory
-      ? Math.round(this.currentStage.rewardGold * (firstClear ? 1.5 : 0.65))
-      : Math.round(this.currentStage.rewardGold * 0.2);
-    const rewardGems = firstClear ? this.currentStage.rewardGems : victory ? 15 : 0;
-    const rewardShards = victory
-      ? Math.round(this.currentStage.rewardShards * (firstClear ? 1.4 : 0.6))
-      : Math.round(this.currentStage.rewardShards * 0.2);
+    let firstClear = false;
+    let rewardGold = 0;
+    let rewardGems = 0;
+    let rewardShards = 0;
+    let raidTier: string | undefined;
+    let isNewRaidRecord = false;
+    let raidBossName: string | undefined;
+
+    if (this.isBossRaid) {
+      const dmg = this.raidTotalDamage;
+      raidBossName = this.raidBossId === 'enemy_wyvern' ? 'Dread Wyvern' : 'Siege Colossus';
+      isNewRaidRecord = Boolean(this.saveRef && dmg > (this.saveRef.raidBestDamage || 0));
+      if (dmg >= 100000) {
+        raidTier = '🏆 MYTHIC TIER';
+        rewardGold = Math.round(2800 + dmg / 20);
+        rewardGems = 200;
+        rewardShards = 85;
+      } else if (dmg >= 50000) {
+        raidTier = '🥇 GOLD TIER';
+        rewardGold = Math.round(1800 + dmg / 25);
+        rewardGems = 120;
+        rewardShards = 55;
+      } else if (dmg >= 25000) {
+        raidTier = '🥈 SILVER TIER';
+        rewardGold = Math.round(1100 + dmg / 30);
+        rewardGems = 75;
+        rewardShards = 35;
+      } else if (dmg >= 10000) {
+        raidTier = '🥉 BRONZE TIER';
+        rewardGold = Math.round(600 + dmg / 35);
+        rewardGems = 40;
+        rewardShards = 20;
+      } else {
+        raidTier = '⚔️ IRON TIER';
+        rewardGold = Math.round(300 + dmg / 40);
+        rewardGems = 20;
+        rewardShards = 10;
+      }
+    } else {
+      firstClear = Boolean(victory && this.saveRef && this.currentStage.id > this.saveRef.highestStage);
+      rewardGold = victory
+        ? Math.round(this.currentStage.rewardGold * (firstClear ? 1.5 : 0.65))
+        : Math.round(this.currentStage.rewardGold * 0.2);
+      rewardGems = firstClear ? this.currentStage.rewardGems : victory ? 15 : 0;
+      rewardShards = victory
+        ? Math.round(this.currentStage.rewardShards * (firstClear ? 1.4 : 0.6))
+        : Math.round(this.currentStage.rewardShards * 0.2);
+    }
 
     const damageReport = this.units
       .filter((u) => u.team === 'player')
@@ -829,6 +1094,11 @@ export class BattleScene extends Phaser.Scene {
       rewardGems,
       rewardShards,
       firstClear,
+      isBossRaid: this.isBossRaid,
+      raidBossName,
+      totalRaidDamage: this.isBossRaid ? this.raidTotalDamage : undefined,
+      raidTier,
+      isNewRaidRecord,
       damageReport,
     };
 
@@ -865,6 +1135,8 @@ export class BattleScene extends Phaser.Scene {
       new CustomEvent('citadel:hud-update', {
         detail: {
           mode: this.mode,
+          isBossRaid: this.isBossRaid,
+          raidTotalDamage: this.raidTotalDamage,
           elapsedSec: Math.floor(this.battleElapsedMs / 1000),
           remainingSec: Math.max(0, Math.ceil((this.maxBattleTimeMs - this.battleElapsedMs) / 1000)),
           heroes,

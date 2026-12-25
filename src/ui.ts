@@ -21,12 +21,14 @@ import {
 } from './state';
 import type { BattleHeroSnapshot, BattleResult, SaveState } from './types';
 
-type ActiveModal = null | 'heroes' | 'formation' | 'tavern' | 'stages' | 'result';
+type ActiveModal = null | 'heroes' | 'formation' | 'tavern' | 'stages' | 'raid' | 'result';
 
 export class UIController {
   private root: HTMLElement;
   private save: SaveState;
   private battleMode: 'preview' | 'fighting' | 'ended' = 'preview';
+  private isBossRaid = false;
+  private raidTotalDamage = 0;
   private remainingSec = 90;
   private battleHeroes: BattleHeroSnapshot[] = [];
   private activeModal: ActiveModal = null;
@@ -60,10 +62,14 @@ export class UIController {
     window.addEventListener('citadel:hud-update', (ev: Event) => {
       const detail = (ev as CustomEvent).detail as {
         mode: 'preview' | 'fighting' | 'ended';
+        isBossRaid?: boolean;
+        raidTotalDamage?: number;
         remainingSec: number;
         heroes: BattleHeroSnapshot[];
       };
       this.battleMode = detail.mode;
+      this.isBossRaid = Boolean(detail.isBossRaid);
+      this.raidTotalDamage = detail.raidTotalDamage || 0;
       this.remainingSec = detail.remainingSec;
       this.battleHeroes = detail.heroes;
       if (this.battleMode === 'fighting') {
@@ -73,6 +79,11 @@ export class UIController {
       }
     });
 
+    // Refresh HUD when player swaps hero positions directly on the arena
+    window.addEventListener('citadel:formation-swapped', () => {
+      this.showToast('Squad positions swapped!');
+    });
+
     // Listen for battle end
     window.addEventListener('citadel:battle-ended', (ev: Event) => {
       const result = (ev as CustomEvent).detail as BattleResult;
@@ -80,7 +91,11 @@ export class UIController {
       this.save.gold += result.rewardGold;
       this.save.gems += result.rewardGems;
       this.save.shards += result.rewardShards;
-      if (result.victory) {
+      if (result.isBossRaid) {
+        if ((result.totalRaidDamage || 0) > (this.save.raidBestDamage || 0)) {
+          this.save.raidBestDamage = result.totalRaidDamage || 0;
+        }
+      } else if (result.victory) {
         this.save.totalBattlesWon += 1;
         if (result.stageId > this.save.highestStage) {
           this.save.highestStage = result.stageId;
@@ -153,7 +168,9 @@ export class UIController {
 
     const timerHtml =
       this.battleMode === 'fighting'
-        ? `<div class="battle-timer" id="battle-timer">⏱ ${this.remainingSec}s</div>`
+        ? `<div class="battle-timer" id="battle-timer">⏱ ${this.remainingSec}s${
+            this.isBossRaid ? ` &nbsp;|&nbsp; 🔥 DMG: ${this.raidTotalDamage.toLocaleString()}` : ''
+          }</div>`
         : '';
 
     const bottomBarHtml =
@@ -197,6 +214,10 @@ export class UIController {
           <button class="nav-btn" data-action="open-stages">
             <span class="ico">🗺️</span>
             <span>Campaign</span>
+          </button>
+          <button class="nav-btn" data-action="open-raid" style="border-color:#e05347">
+            <span class="ico">🐉</span>
+            <span style="color:#ff9c94">Boss Raid</span>
           </button>
         </div>
         <div>
@@ -248,7 +269,9 @@ export class UIController {
   private updateBattleHudFast(): void {
     const timerEl = this.root.querySelector('#battle-timer');
     if (timerEl) {
-      timerEl.textContent = `⏱ ${this.remainingSec}s`;
+      timerEl.textContent = this.isBossRaid
+        ? `⏱ ${this.remainingSec}s  |  🔥 DMG: ${this.raidTotalDamage.toLocaleString()}`
+        : `⏱ ${this.remainingSec}s`;
     }
     const rowEl = this.root.querySelector('#hero-cards-row');
     if (!rowEl) {
@@ -278,8 +301,75 @@ export class UIController {
     if (this.activeModal === 'formation') return this.renderFormationModal();
     if (this.activeModal === 'tavern') return this.renderTavernModal();
     if (this.activeModal === 'stages') return this.renderStagesModal();
+    if (this.activeModal === 'raid') return this.renderRaidModal();
     if (this.activeModal === 'result') return this.renderResultModal();
     return '';
+  }
+
+  private renderRaidModal(): string {
+    const bosses: Array<{ id: 'enemy_colossus' | 'enemy_wyvern'; name: string; title: string; sprite: string; desc: string }> = [
+      {
+        id: 'enemy_colossus',
+        name: 'Siege Colossus',
+        title: 'Volcanic Titan',
+        sprite: 'enemy_colossus',
+        desc: 'Heavy armored melee juggernaut with earth-shattering AoE slams.',
+      },
+      {
+        id: 'enemy_wyvern',
+        name: 'Dread Wyvern',
+        title: 'Winged Dragon Boss',
+        sprite: 'enemy_wyvern',
+        desc: 'Ranged dragon boss raining scorching Dragonfire across your squad.',
+      },
+    ];
+
+    const bossCards = bosses
+      .map((b) => {
+        const selected = this.save.selectedRaidBoss === b.id;
+        return `
+          <div class="roster-card ${selected ? 'Legendary selected-slot' : ''}" style="cursor:pointer" data-pick-raid-boss="${b.id}">
+            <div class="rc-head">
+              <img src="assets/sprites/${b.sprite}.png" alt="${b.name}" />
+              <div>
+                <div class="rc-name">${b.name} ${selected ? '<span style="color:#52f294;font-size:10px">[SELECTED]</span>' : ''}</div>
+                <div class="rc-sub">${b.title} • Infinite HP</div>
+              </div>
+            </div>
+            <div class="rc-ult">${b.desc}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card" style="width:min(680px, 94vw)">
+          <div class="modal-header">
+            <h2>🐉 60-Second Boss Raid Challenge</h2>
+            <button class="modal-close" data-action="close-modal">✕ Close</button>
+          </div>
+          <div class="modal-body">
+            <div style="display:flex;justify-content:space-between;align-items:center;background:rgba(224,83,71,0.14);border:1px solid rgba(224,83,71,0.45);border-radius:10px;padding:10px 14px;margin-bottom:12px">
+              <div>
+                <div style="font-size:12px;color:#ffb1aa;font-weight:700">Deal as much damage as possible in 60 seconds!</div>
+                <div style="font-size:11px;color:#d5c5a8;margin-top:2px">Tiers: Bronze 10k • Silver 25k • Gold 50k • Mythic 100k+</div>
+              </div>
+              <div style="text-align:right">
+                <div style="font-size:10px;color:#b7a88e">PERSONAL BEST</div>
+                <div style="font-size:18px;font-weight:900;color:#ffd54f">🔥 ${(this.save.raidBestDamage || 0).toLocaleString()}</div>
+              </div>
+            </div>
+            <div class="grid-cards" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-bottom:16px">
+              ${bossCards}
+            </div>
+            <div style="display:flex;justify-content:center">
+              <button class="fight-btn" style="padding:10px 32px;font-size:17px" data-action="start-boss-raid">🐉 START 60s RAID!</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   private renderHeroesModal(): string {
@@ -565,16 +655,30 @@ export class UIController {
       })
       .join('');
 
+    const headerTitle = r.isBossRaid
+      ? `🐉 BOSS RAID COMPLETE — ${r.raidBossName || 'Boss'} (${r.durationSec}s)`
+      : `${r.victory ? '🏆 VICTORY!' : '💀 DEFEAT'} — Stage ${r.stageId} (${r.durationSec}s)`;
+
+    const raidSummaryHtml = r.isBossRaid
+      ? `
+        <div style="text-align:center;padding:10px;background:rgba(245,210,122,0.12);border:1px solid rgba(245,210,122,0.4);border-radius:10px;margin-bottom:10px">
+          <div style="font-size:13px;font-weight:800;color:#ffd54f">${r.raidTier || ''} ${r.isNewRaidRecord ? '✨ NEW RECORD!' : ''}</div>
+          <div style="font-size:22px;font-weight:900;color:#fff;margin-top:2px">🔥 ${(r.totalRaidDamage || 0).toLocaleString()} TOTAL DAMAGE</div>
+        </div>
+      `
+      : '';
+
     return `
       <div class="modal-backdrop">
         <div class="modal-card" style="width:min(560px, 94vw)">
           <div class="modal-header">
-            <h2 style="color:${r.victory ? '#52f294' : '#ff7b72'}">
-              ${r.victory ? '🏆 VICTORY!' : '💀 DEFEAT'} — Stage ${r.stageId} (${r.durationSec}s)
+            <h2 style="color:${r.isBossRaid ? '#ffd54f' : r.victory ? '#52f294' : '#ff7b72'}">
+              ${headerTitle}
             </h2>
             <button class="modal-close" data-action="back-to-camp">✕</button>
           </div>
           <div class="modal-body">
+            ${raidSummaryHtml}
             <div style="display:flex;justify-content:center;gap:16px;padding:10px;background:rgba(0,0,0,0.28);border-radius:10px;margin-bottom:14px;font-weight:800">
               <span style="color:#ffd54f">🪙 +${r.rewardGold}</span>
               ${r.rewardGems > 0 ? `<span style="color:#70d6ff">💎 +${r.rewardGems}${r.firstClear ? ' (1st Clear!)' : ''}</span>` : ''}
@@ -584,11 +688,15 @@ export class UIController {
             ${rows}
             <div style="display:flex;justify-content:center;gap:10px;margin-top:16px">
               <button class="btn-secondary" data-action="back-to-camp">Back to Camp</button>
-              <button class="btn-secondary" data-action="retry-stage">Retry</button>
               ${
-                r.victory
-                  ? `<button class="btn-primary" data-action="next-stage">Next Stage ➔</button>`
-                  : `<button class="btn-primary" data-action="open-heroes">Upgrade Heroes</button>`
+                r.isBossRaid
+                  ? `<button class="btn-primary" data-action="start-boss-raid">🐉 Raid Again</button>`
+                  : `<button class="btn-secondary" data-action="retry-stage">Retry</button>
+                     ${
+                       r.victory
+                         ? `<button class="btn-primary" data-action="next-stage">Next Stage ➔</button>`
+                         : `<button class="btn-primary" data-action="open-heroes">Upgrade Heroes</button>`
+                     }`
               }
             </div>
           </div>
@@ -625,6 +733,14 @@ export class UIController {
         } else if (act === 'open-stages') {
           soundEngine.play('select');
           this.activeModal = 'stages';
+          this.render();
+        } else if (act === 'open-raid') {
+          soundEngine.play('select');
+          this.activeModal = 'raid';
+          this.render();
+        } else if (act === 'start-boss-raid') {
+          this.activeModal = null;
+          this.getScene()?.startBossRaid(this.save, this.save.selectedRaidBoss || 'enemy_colossus');
           this.render();
         } else if (act === 'close-modal') {
           soundEngine.play('select');
@@ -753,6 +869,17 @@ export class UIController {
           this.lastPulls = res;
           this.render();
         }
+      });
+    });
+
+    // Raid boss selector
+    this.root.querySelectorAll('[data-pick-raid-boss]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        const bossId = el.getAttribute('data-pick-raid-boss') as 'enemy_colossus' | 'enemy_wyvern';
+        this.save.selectedRaidBoss = bossId;
+        persistSave(this.save);
+        this.render();
       });
     });
 

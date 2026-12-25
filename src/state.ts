@@ -45,6 +45,8 @@ export function createInitialSave(): SaveState {
     musicEnabled: true,
     sfxEnabled: true,
     totalBattlesWon: 0,
+    raidBestDamage: 0,
+    selectedRaidBoss: 'enemy_colossus',
   };
 }
 
