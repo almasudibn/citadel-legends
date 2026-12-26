@@ -161,9 +161,17 @@ export class UIController {
     }, 2200);
   }
 
-  private showUltimateCutIn(name: string, spriteKey: string, ultName: string): void {
+  private clearUltimateCutIn(): void {
+    if (this.cutinTimer) {
+      window.clearTimeout(this.cutinTimer);
+      this.cutinTimer = null;
+    }
     const existing = document.getElementById('ult-cutin-el');
     if (existing) existing.remove();
+  }
+
+  private showUltimateCutIn(name: string, spriteKey: string, ultName: string): void {
+    this.clearUltimateCutIn();
     const el = document.createElement('div');
     el.id = 'ult-cutin-el';
     el.className = 'ult-cutin';
@@ -175,9 +183,9 @@ export class UIController {
       </div>
     `;
     document.body.appendChild(el);
-    if (this.cutinTimer) window.clearTimeout(this.cutinTimer);
     this.cutinTimer = window.setTimeout(() => {
       el.remove();
+      this.cutinTimer = null;
     }, 980);
   }
 
@@ -228,21 +236,40 @@ export class UIController {
     const enemyFac = chapterFactions[(stage.chapter - 1) % chapterFactions.length] || 'universal';
     const enemyFacInfo = FACTION_INFO[enemyFac];
 
+    const inRaidBattle = (this.battleMode === 'fighting' || this.battleMode === 'ended') && this.isBossRaid;
+    const raidBossLabel = this.save.selectedRaidBoss === 'enemy_wyvern' ? 'Dread Wyvern' : 'Siege Colossus';
+
     const topBarHtml = `
       <div class="top-bar">
         <div class="top-group">
           <div class="brand-pill">⚔️ CITADEL LEGENDS</div>
-          <div class="stage-pill" data-action="open-stages" title="Select Campaign Stage">
-            <div>
-              <div class="stage-title">Stage ${stage.id}: ${stage.name}${stage.isBossStage ? ' 👑' : ''}</div>
-              <div class="stage-sub">${stage.chapterName} • vs ${enemyFacInfo.badge} ${enemyFacInfo.name}</div>
-            </div>
-          </div>
-          <div class="power-pill" title="Squad Power vs Stage Recommended Power">
-            <span style="color:${squadPower >= stage.recommendedPower ? '#52f294' : '#ffb84d'}">⚡ ${squadPower.toLocaleString()}</span>
-            <span style="color:#8f806b">/</span>
-            <span style="color:#ff8a80">${stage.recommendedPower.toLocaleString()}</span>
-          </div>
+          ${
+            inRaidBattle
+              ? `
+                <div class="stage-pill" style="border-color:#e05347;cursor:default">
+                  <div>
+                    <div class="stage-title" style="color:#ff9c94">🐉 60s Boss Raid: ${raidBossLabel}</div>
+                    <div class="stage-sub">Infinite HP • Damage Challenge</div>
+                  </div>
+                </div>
+                <div class="power-pill" title="Personal Best Raid Damage">
+                  <span style="color:#ffd54f">🔥 Best: ${(this.save.raidBestDamage || 0).toLocaleString()}</span>
+                </div>
+              `
+              : `
+                <div class="stage-pill" data-action="open-stages" title="Select Campaign Stage">
+                  <div>
+                    <div class="stage-title">Stage ${stage.id}: ${stage.name}${stage.isBossStage ? ' 👑' : ''}</div>
+                    <div class="stage-sub">${stage.chapterName} • vs ${enemyFacInfo.badge} ${enemyFacInfo.name}</div>
+                  </div>
+                </div>
+                <div class="power-pill" title="Squad Power vs Stage Recommended Power">
+                  <span style="color:${squadPower >= stage.recommendedPower ? '#52f294' : '#ffb84d'}">⚡ ${squadPower.toLocaleString()}</span>
+                  <span style="color:#8f806b">/</span>
+                  <span style="color:#ff8a80">${stage.recommendedPower.toLocaleString()}</span>
+                </div>
+              `
+          }
           <div class="synergy-pill ${syn.atkPct === 0 ? 'inactive' : ''}">${syn.label}</div>
         </div>
         <div class="top-group">
@@ -330,7 +357,7 @@ export class UIController {
               <img src="assets/sprites/${h.spriteKey}.png" alt="${h.name}" />
               <div class="hbc-meta">
                 <div class="hbc-name">${h.name}</div>
-                <div class="hbc-ult-tag">${!h.alive ? 'FALLEN' : ready ? '⚡ TAP ULT!' : h.role}</div>
+                <div class="hbc-ult-tag">${!h.alive ? 'FALLEN' : ready ? '⚡ ULT!' : h.role}</div>
               </div>
             </div>
             <div class="bar-track"><div class="bar-hp" style="width:${hpPct}%"></div></div>
@@ -405,7 +432,7 @@ export class UIController {
       const tag = card.querySelector('.hbc-ult-tag') as HTMLElement | null;
       if (hpBar) hpBar.style.width = `${hpPct}%`;
       if (enBar) enBar.style.width = `${enPct}%`;
-      if (tag) tag.textContent = !h.alive ? 'FALLEN' : ready ? '⚡ TAP ULT!' : h.role;
+      if (tag) tag.textContent = !h.alive ? 'FALLEN' : ready ? '⚡ ULT!' : h.role;
     }
   }
 
@@ -697,12 +724,12 @@ export class UIController {
 
     const formFactionOptions: Array<{ key: 'all' | FactionId; label: string }> = [
       { key: 'all', label: 'All' },
-      { key: 'nusantara', label: '🐉' },
-      { key: 'rome', label: '🏛️' },
-      { key: 'greece', label: '🛡️' },
-      { key: 'persia', label: '🌙' },
-      { key: 'egypt', label: '☀️' },
-      { key: 'universal', label: '✨' },
+      { key: 'nusantara', label: '🐉 Nus' },
+      { key: 'rome', label: '🏛️ Rome' },
+      { key: 'greece', label: '🛡️ Grk' },
+      { key: 'persia', label: '🌙 Per' },
+      { key: 'egypt', label: '☀️ Egy' },
+      { key: 'universal', label: '✨ Univ' },
     ];
     const formRoleOptions: Array<{ key: 'all' | HeroRole; label: string }> = [
       { key: 'all', label: 'All' },
@@ -1048,15 +1075,18 @@ export class UIController {
           this.render();
         } else if (act === 'retreat' || act === 'back-to-camp') {
           soundEngine.play('select');
+          this.clearUltimateCutIn();
           this.activeModal = null;
           this.getScene()?.loadPreview(this.save);
           this.render();
         } else if (act === 'retry-stage') {
+          this.clearUltimateCutIn();
           this.activeModal = null;
           this.getScene()?.loadPreview(this.save);
           this.getScene()?.startBattle(this.save);
           this.render();
         } else if (act === 'next-stage') {
+          this.clearUltimateCutIn();
           this.activeModal = null;
           this.save.selectedStage += 1;
           persistSave(this.save);
