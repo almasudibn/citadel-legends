@@ -136,6 +136,45 @@ export function levelUpHero(state: SaveState, heroId: string): boolean {
   return true;
 }
 
+export function levelUpHeroMulti(state: SaveState, heroId: string, maxSteps: number): number {
+  const owned = state.roster[heroId];
+  if (!owned) return 0;
+  let gained = 0;
+  for (let i = 0; i < maxSteps; i++) {
+    const cost = getLevelUpCost(owned.level);
+    if (state.gold < cost.gold || state.shards < cost.shards) break;
+    state.gold -= cost.gold;
+    state.shards -= cost.shards;
+    owned.level += 1;
+    gained += 1;
+  }
+  if (gained > 0) persistSave(state);
+  return gained;
+}
+
+export function autoBuildBestSquad(state: SaveState): void {
+  const ownedList = Object.values(state.roster)
+    .map((o) => {
+      const def = HERO_MAP[o.heroId];
+      return def ? { def, owned: o, power: getHeroStats(def, o).power } : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x))
+    .sort((a, b) => b.power - a.power);
+
+  const top5 = ownedList.slice(0, 5);
+  // Place Tanks & Warriors in Frontline (slots 0, 1), Rangers/Mages/Supports/Assassins in Backline (2, 3, 4)
+  const frontline = top5.filter((x) => x.def.role === 'Tank' || x.def.role === 'Warrior');
+  const backline = top5.filter((x) => x.def.role !== 'Tank' && x.def.role !== 'Warrior');
+  const ordered = [...frontline, ...backline].slice(0, 5);
+
+  const nextFormation: (string | null)[] = [null, null, null, null, null];
+  ordered.forEach((item, idx) => {
+    nextFormation[idx] = item.def.id;
+  });
+  state.formation = nextFormation;
+  persistSave(state);
+}
+
 export function ascendHeroStar(state: SaveState, heroId: string): boolean {
   const owned = state.roster[heroId];
   if (!owned || owned.stars >= 5) return false;

@@ -693,6 +693,20 @@ export function getStarAscendCost(stars: number): number {
   return stars * 20;
 }
 
+export const FACTION_COUNTER: Partial<Record<FactionId, FactionId>> = {
+  rome: 'greece',
+  greece: 'persia',
+  persia: 'egypt',
+  egypt: 'nusantara',
+  nusantara: 'rome',
+};
+
+export function getFactionAdvantage(attacker: FactionId, defender: FactionId): number {
+  if (FACTION_COUNTER[attacker] === defender) return 1.2;
+  if (FACTION_COUNTER[defender] === attacker) return 0.9;
+  return 1.0;
+}
+
 export function computeFactionSynergy(heroIds: (string | null)[]): SynergyBonus {
   const counts: Partial<Record<FactionId, number>> = {};
   for (const id of heroIds) {

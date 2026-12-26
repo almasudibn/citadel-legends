@@ -1,11 +1,19 @@
 import Phaser from 'phaser';
 import { soundEngine, type SfxName } from '../audio';
-import { FACTION_INFO, HERO_MAP, computeFactionSynergy, getHeroStats } from '../data/heroes';
+import {
+  FACTION_INFO,
+  HERO_MAP,
+  computeFactionSynergy,
+  getFactionAdvantage,
+  getHeroStats,
+} from '../data/heroes';
 import { ENEMY_MAP, getStageDef } from '../data/stages';
+import { haptics } from '../haptics';
 import { persistSave } from '../state';
 import type {
   BattleHeroSnapshot,
   BattleResult,
+  FactionId,
   SaveState,
   StageDef,
   UltimateDef,
@@ -35,6 +43,7 @@ interface CombatUnit {
   defId: string;
   name: string;
   spriteKey: string;
+  faction: FactionId;
   role: string;
   isBoss: boolean;
   scale: number;
@@ -42,6 +51,8 @@ interface CombatUnit {
   y: number;
   hp: number;
   maxHp: number;
+  shield: number;
+  maxShield: number;
   atk: number;
   defense: number;
   atkSpeed: number;
@@ -50,6 +61,7 @@ interface CombatUnit {
   critChance: number;
   energy: number;
   attackCooldownMs: number;
+  attackCount: number;
   stunMs: number;
   atkBuffMs: number;
   poisonMs: number;
@@ -66,6 +78,7 @@ interface CombatUnit {
   sprite: Phaser.GameObjects.Sprite;
   hpBarBg: Phaser.GameObjects.Rectangle;
   hpBarFill: Phaser.GameObjects.Rectangle;
+  shieldBarFill: Phaser.GameObjects.Rectangle;
   enBarFill: Phaser.GameObjects.Rectangle;
   statusText: Phaser.GameObjects.Text;
 }
@@ -84,6 +97,12 @@ export class BattleScene extends Phaser.Scene {
   private isBossRaid = false;
   private raidBossId: 'enemy_colossus' | 'enemy_wyvern' = 'enemy_colossus';
   private raidTotalDamage = 0;
+  private raidEnraged = false;
+  private ambientMotes: Array<{
+    obj: Phaser.GameObjects.Arc;
+    vx: number;
+    vy: number;
+  }> = [];
 
   constructor() {
     super({ key: 'BattleScene' });
@@ -105,6 +124,7 @@ export class BattleScene extends Phaser.Scene {
     this.isBossRaid = false;
     this.maxBattleTimeMs = 90000;
     this.raidTotalDamage = 0;
+    this.raidEnraged = false;
     this.selectedSwapSlot = null;
     this.battleElapsedMs = 0;
     this.clearArena();
@@ -120,6 +140,7 @@ export class BattleScene extends Phaser.Scene {
     this.isBossRaid = false;
     this.maxBattleTimeMs = 90000;
     this.raidTotalDamage = 0;
+    this.raidEnraged = false;
     this.selectedSwapSlot = null;
     if (this.mode !== 'preview' || this.units.length === 0) {
       this.clearArena();
@@ -146,6 +167,7 @@ export class BattleScene extends Phaser.Scene {
     this.raidBossId = bossId;
     this.maxBattleTimeMs = 60000;
     this.raidTotalDamage = 0;
+    this.raidEnraged = false;
     this.selectedSwapSlot = null;
     this.mode = 'fighting';
     this.battleElapsedMs = 0;
@@ -252,6 +274,7 @@ export class BattleScene extends Phaser.Scene {
     this.saveRef.formation[b] = tmp;
     persistSave(this.saveRef);
     soundEngine.play('buff');
+    haptics.light();
 
     this.selectedSwapSlot = null;
     this.loadPreview(this.saveRef);
@@ -283,6 +306,7 @@ export class BattleScene extends Phaser.Scene {
         defId: def.id,
         name: def.name,
         spriteKey: def.spriteKey,
+        faction: def.faction,
         role: def.role,
         isBoss: false,
         scale: def.rarity === 'Legendary' ? 0.9 : 0.82,
@@ -324,6 +348,7 @@ export class BattleScene extends Phaser.Scene {
       defId: def.id,
       name: def.name,
       spriteKey: def.spriteKey,
+      faction: 'universal',
       role: def.role,
       isBoss: true,
       scale: (def.scale || 1.35) * 0.98,
@@ -356,6 +381,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.envGroup) {
       this.envGroup.clear(true, true);
     }
+    this.ambientMotes = [];
     for (const u of this.units) {
       u.container.destroy();
     }
@@ -374,9 +400,16 @@ export class BattleScene extends Phaser.Scene {
       this.envGroup.add(tileSprite);
     }
 
+    // Subtle map horizon illustration blended across the upper arena edge
+    const mapTex = `map_${stage.mapKey}`;
+    if (this.textures.exists(mapTex)) {
+      const horizon = this.add.image(width / 2, 92, mapTex).setDisplaySize(width, 190).setDepth(1).setAlpha(0.24);
+      this.envGroup.add(horizon);
+    }
+
     // Atmospheric top & bottom cinematic vignette bars
-    const topGrad = this.add.rectangle(width / 2, 54, width, 108, 0x0d0a08, 0.72).setDepth(2);
-    const botGrad = this.add.rectangle(width / 2, height - 72, width, 144, 0x0d0a08, 0.76).setDepth(2);
+    const topGrad = this.add.rectangle(width / 2, 54, width, 114, 0x0d0a08, 0.74).setDepth(2);
+    const botGrad = this.add.rectangle(width / 2, height - 72, width, 146, 0x0d0a08, 0.78).setDepth(2);
     this.envGroup.add(topGrad);
     this.envGroup.add(botGrad);
 
@@ -386,44 +419,88 @@ export class BattleScene extends Phaser.Scene {
 
     if (this.mode === 'preview') {
       for (const pos of PLAYER_SLOTS) {
-        const ring = this.add.ellipse(pos.x, pos.y + 34, 72, 24, 0x38c775, 0.16).setStrokeStyle(2, 0x62e897, 0.45).setDepth(4);
+        const ring = this.add.ellipse(pos.x, pos.y + 42, 74, 24, 0x38c775, 0.16).setStrokeStyle(2, 0x62e897, 0.45).setDepth(4);
         this.envGroup.add(ring);
       }
       for (const pos of ENEMY_SLOTS) {
-        const ring = this.add.ellipse(pos.x, pos.y + 34, 72, 24, 0xe05347, 0.14).setStrokeStyle(2, 0xf07167, 0.35).setDepth(4);
+        const ring = this.add.ellipse(pos.x, pos.y + 42, 74, 24, 0xe05347, 0.14).setStrokeStyle(2, 0xf07167, 0.35).setDepth(4);
         this.envGroup.add(ring);
       }
     }
 
-    // Player Citadel on far left (based on dominant faction)
+    // Player Citadel + defensive watchtower on far left
     const syn = computeFactionSynergy(save.formation);
     const playerCitadelKey = syn.faction ? FACTION_INFO[syn.faction].citadel : 'citadel_nusantara';
     if (this.textures.exists(playerCitadelKey)) {
-      const leftCit = this.add.image(82, 340, playerCitadelKey).setScale(1.15).setDepth(8).setAlpha(0.92);
+      const leftCit = this.add.image(82, 344, playerCitadelKey).setScale(1.15).setDepth(8).setAlpha(0.94);
       this.envGroup.add(leftCit);
     }
-
-    // Enemy Citadel on far right
-    if (this.textures.exists(stage.citadelKey)) {
-      const rightCit = this.add.image(width - 82, 340, stage.citadelKey).setScale(1.15).setFlipX(true).setDepth(8).setAlpha(0.92);
-      this.envGroup.add(rightCit);
+    if (this.textures.exists('watchtower_lv3')) {
+      const lt = this.add.image(118, 224, 'watchtower_lv3').setScale(0.42).setDepth(7).setAlpha(0.85);
+      this.envGroup.add(lt);
     }
 
-    // Decorative battlefield props along top & bottom edges
+    // Enemy Citadel + gate on far right
+    if (this.textures.exists(stage.citadelKey)) {
+      const rightCit = this.add.image(width - 82, 344, stage.citadelKey).setScale(1.15).setFlipX(true).setDepth(8).setAlpha(0.94);
+      this.envGroup.add(rightCit);
+    }
+    if (this.textures.exists('stone_gate')) {
+      const rg = this.add.image(width - 118, 224, 'stone_gate').setScale(0.42).setFlipX(true).setDepth(7).setAlpha(0.85);
+      this.envGroup.add(rg);
+    }
+
+    // Biome-specific backdrop props along top & bottom edges
+    const biomePropMap: Record<string, string[]> = {
+      grass: ['forest_tile', 'wooden_barricade', 'barrel'],
+      sand: ['palm_oasis', 'ancient_ruins', 'barrel'],
+      highland: ['hills_tile', 'ancient_ruins', 'tombstone'],
+      road: ['stone_gate', 'wooden_barricade', 'watchtower_lv3'],
+      volcanic: ['ancient_ruins', 'tombstone', 'spike_trap'],
+    };
+    const biomeProps = biomePropMap[stage.tileKey] || stage.propKeys;
+
     const propCoords = [
-      { x: 320, y: 156 },
-      { x: 640, y: 148 },
-      { x: 960, y: 156 },
-      { x: 540, y: 556 },
-      { x: 760, y: 556 },
+      { x: 300, y: 152, s: 0.5 },
+      { x: 640, y: 146, s: 0.48 },
+      { x: 980, y: 152, s: 0.5 },
+      { x: 500, y: 558, s: 0.44 },
+      { x: 780, y: 558, s: 0.44 },
     ];
     propCoords.forEach((pt, idx) => {
-      const pk = stage.propKeys[idx % stage.propKeys.length];
+      const pk = biomeProps[idx % biomeProps.length];
       if (pk && this.textures.exists(pk)) {
-        const img = this.add.image(pt.x, pt.y, pk).setScale(0.45).setDepth(6).setAlpha(0.82);
+        const img = this.add.image(pt.x, pt.y, pk).setScale(pt.s).setDepth(6).setAlpha(0.82);
         this.envGroup.add(img);
       }
     });
+
+    // Lightweight ambient biome particles (14 motes, 60 FPS safe)
+    const moteConfig: Record<string, { color: number; vx: number; vy: number; r: number }> = {
+      volcanic: { color: 0xff7b29, vx: 12, vy: -28, r: 2.6 },
+      sand: { color: 0xf5d27a, vx: -36, vy: 6, r: 2.2 },
+      highland: { color: 0xd9f2ff, vx: -14, vy: 18, r: 2.3 },
+      grass: { color: 0xb6f598, vx: 14, vy: 10, r: 2.2 },
+      road: { color: 0xe6d5b8, vx: 10, vy: 6, r: 2.0 },
+    };
+    const mc = moteConfig[stage.tileKey] || moteConfig.grass;
+    for (let i = 0; i < 14; i++) {
+      const m = this.add
+        .circle(
+          120 + Math.random() * (width - 240),
+          130 + Math.random() * 430,
+          mc.r + Math.random() * 1.4,
+          mc.color,
+          0.35 + Math.random() * 0.35
+        )
+        .setDepth(550);
+      this.envGroup.add(m);
+      this.ambientMotes.push({
+        obj: m,
+        vx: mc.vx * (0.7 + Math.random() * 0.6),
+        vy: mc.vy * (0.7 + Math.random() * 0.6),
+      });
+    }
   }
 
   private spawnAllUnits(save: SaveState, stage: StageDef): void {
@@ -450,6 +527,7 @@ export class BattleScene extends Phaser.Scene {
         defId: def.id,
         name: def.name,
         spriteKey: def.spriteKey,
+        faction: def.faction,
         role: def.role,
         isBoss: false,
         scale: def.rarity === 'Legendary' ? 0.9 : 0.82,
@@ -469,7 +547,10 @@ export class BattleScene extends Phaser.Scene {
       this.units.push(unit);
     });
 
-    // Spawn stage enemies
+    // Spawn stage enemies (assign chapter faction for 5-faction counter play)
+    const chapterFactions: FactionId[] = ['rome', 'persia', 'greece', 'rome', 'egypt', 'nusantara'];
+    const stageEnemyFaction = chapterFactions[(stage.chapter - 1) % chapterFactions.length] || 'universal';
+
     stage.enemies.forEach((es, idx) => {
       const def = ENEMY_MAP[es.enemyId];
       if (!def) return;
@@ -486,6 +567,7 @@ export class BattleScene extends Phaser.Scene {
         defId: def.id,
         name: def.name,
         spriteKey: def.spriteKey,
+        faction: stageEnemyFaction,
         role: def.role,
         isBoss: Boolean(def.isBoss),
         scale: (def.scale || 1.0) * 0.82,
@@ -513,6 +595,7 @@ export class BattleScene extends Phaser.Scene {
     defId: string;
     name: string;
     spriteKey: string;
+    faction: FactionId;
     role: string;
     isBoss: boolean;
     scale: number;
@@ -544,13 +627,17 @@ export class BattleScene extends Phaser.Scene {
 
     const barWidth = cfg.isBoss ? 78 : 56;
     const barY = cfg.isBoss ? -64 : -54;
-    const hpBarBg = this.add.rectangle(0, barY, barWidth + 2, 10, 0x100d0a, 0.9);
+    const hpBarBg = this.add.rectangle(0, barY, barWidth + 2, 11, 0x100d0a, 0.9);
     const hpColor = cfg.team === 'player' ? 0x38c775 : cfg.isBoss ? 0xff4757 : 0xe05347;
     const hpBarFill = this.add.rectangle(-barWidth / 2, barY - 1.5, barWidth, 5, hpColor).setOrigin(0, 0.5);
-    const enBarFill = this.add.rectangle(-barWidth / 2, barY + 3, 0, 3, 0x3bb4f2).setOrigin(0, 0.5);
+    const startShield = cfg.role === 'Tank' ? Math.round(cfg.maxHp * 0.22) : 0;
+    const shieldBarFill = this.add
+      .rectangle(-barWidth / 2, barY - 4, startShield > 0 ? barWidth : 0, 2.5, 0xd8f3ff)
+      .setOrigin(0, 0.5);
+    const enBarFill = this.add.rectangle(-barWidth / 2, barY + 3.2, 0, 3, 0x3bb4f2).setOrigin(0, 0.5);
 
     const statusText = this.add
-      .text(0, barY - 14, cfg.isBoss ? '👑 BOSS' : '', {
+      .text(0, barY - 15, cfg.isBoss ? '👑 BOSS' : startShield > 0 ? '🛡️' : '', {
         fontFamily: 'system-ui, sans-serif',
         fontSize: '11px',
         fontStyle: 'bold',
@@ -560,13 +647,16 @@ export class BattleScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    container.add([shadow, sprite, hpBarBg, hpBarFill, enBarFill, statusText]);
+    container.add([shadow, sprite, hpBarBg, hpBarFill, shieldBarFill, enBarFill, statusText]);
 
     return {
       ...cfg,
       hp: cfg.maxHp,
+      shield: startShield,
+      maxShield: startShield,
       energy: cfg.team === 'player' ? 20 : 0,
       attackCooldownMs: 350 + Math.random() * 250,
+      attackCount: 0,
       stunMs: 0,
       atkBuffMs: 0,
       poisonMs: 0,
@@ -580,17 +670,43 @@ export class BattleScene extends Phaser.Scene {
       sprite,
       hpBarBg,
       hpBarFill,
+      shieldBarFill,
       enBarFill,
       statusText,
     };
   }
 
   public update(_time: number, rawDelta: number): void {
+    // Drift ambient biome motes even in preview mode
+    const moteDt = Math.min(rawDelta, 50) / 1000;
+    for (const m of this.ambientMotes) {
+      m.obj.x += m.vx * moteDt;
+      m.obj.y += m.vy * moteDt;
+      if (m.obj.x < 100) m.obj.x = 1180;
+      if (m.obj.x > 1180) m.obj.x = 100;
+      if (m.obj.y < 120) m.obj.y = 560;
+      if (m.obj.y > 560) m.obj.y = 120;
+    }
+
     if (this.mode !== 'fighting' || !this.saveRef) return;
 
     const speedMult = this.saveRef.battleSpeed;
     const dt = Math.min(rawDelta, 50) * speedMult;
     this.battleElapsedMs += dt;
+
+    // Boss Raid 15s Enrage phase!
+    if (this.isBossRaid && !this.raidEnraged && this.maxBattleTimeMs - this.battleElapsedMs <= 15000) {
+      this.raidEnraged = true;
+      soundEngine.play('boss_horn');
+      haptics.heavy();
+      this.cameras.main.shake(220, 0.007);
+      this.showBanner('🔥 BOSS ENRAGED! (+40% ATK • +25% DMG TAKEN)', '#ff4757');
+      const boss = this.units.find((u) => u.team === 'enemy' && u.alive);
+      if (boss) {
+        boss.atk = Math.round(boss.atk * 1.4);
+        boss.sprite.setTint(0xff9988);
+      }
+    }
 
     // Check timeout
     if (this.battleElapsedMs >= this.maxBattleTimeMs) {
@@ -673,6 +789,32 @@ export class BattleScene extends Phaser.Scene {
       }
     }
 
+    // Soft unit separation so melee heroes/enemies never stack on the exact same pixel
+    const living = this.units.filter((u) => u.alive);
+    for (let i = 0; i < living.length; i++) {
+      for (let j = i + 1; j < living.length; j++) {
+        const a = living[i];
+        const b = living[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy);
+        const minDist = a.isBoss || b.isBoss ? 62 : 44;
+        if (dist > 0.1 && dist < minDist) {
+          const push = (minDist - dist) * 0.08;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          a.x = Phaser.Math.Clamp(a.x - nx * push, 150, 1130);
+          a.y = Phaser.Math.Clamp(a.y - ny * push, 175, 525);
+          b.x = Phaser.Math.Clamp(b.x + nx * push, 150, 1130);
+          b.y = Phaser.Math.Clamp(b.y + ny * push, 175, 525);
+          a.container.setPosition(a.x, a.y);
+          a.container.setDepth(20 + Math.round(a.y));
+          b.container.setPosition(b.x, b.y);
+          b.container.setDepth(20 + Math.round(b.y));
+        }
+      }
+    }
+
     // Throttle React/DOM HUD sync to ~15 FPS for 60 FPS Android performance
     if (_time - this.lastHudEmit > 66) {
       this.lastHudEmit = _time;
@@ -713,10 +855,23 @@ export class BattleScene extends Phaser.Scene {
 
     // Gain energy on attack
     this.addEnergy(attacker, 15);
+    attacker.attackCount += 1;
+
+    // Support passive: every 2nd basic attack also heals lowest-HP ally!
+    if (attacker.role === 'Support' && attacker.attackCount % 2 === 0) {
+      const allies = this.units.filter((u) => u.team === attacker.team && u.alive && u.hp < u.maxHp);
+      if (allies.length > 0) {
+        const lowest = allies.reduce((b, a) => (a.hp / a.maxHp < b.hp / b.maxHp ? a : b), allies[0]);
+        const healAmt = Math.round(attacker.atk * 1.15);
+        this.applyHeal(attacker, lowest, healAmt);
+        this.spawnVfx(lowest.x, lowest.y, 'fx_heal', 0.65);
+      }
+    }
 
     const buffMult = attacker.atkBuffMs > 0 ? 1.3 : 1.0;
+    const facMult = getFactionAdvantage(attacker.faction, target.faction);
     const isCrit = Math.random() < attacker.critChance;
-    const rawDmg = attacker.atk * buffMult * (isCrit ? 1.6 : 1.0) * (0.94 + Math.random() * 0.12);
+    const rawDmg = attacker.atk * buffMult * facMult * (isCrit ? 1.6 : 1.0) * (0.94 + Math.random() * 0.12);
 
     if (attacker.projectileVfx) {
       soundEngine.play(attacker.projectileVfx === 'fx_arrow' || attacker.projectileVfx === 'fx_javelin' ? 'arrow_shot' : 'lightning');
@@ -752,6 +907,19 @@ export class BattleScene extends Phaser.Scene {
     }
 
     soundEngine.play((ult.sfxKey as SfxName) || 'rally_cry');
+    if (caster.team === 'player') {
+      haptics.heavy();
+      window.dispatchEvent(
+        new CustomEvent('citadel:ult-cutin', {
+          detail: {
+            name: caster.name,
+            spriteKey: caster.spriteKey,
+            ultName: ult.name,
+            faction: caster.faction,
+          },
+        })
+      );
+    }
     this.cameras.main.shake(180, caster.team === 'player' ? 0.006 : 0.005);
     this.showBanner(
       `${caster.name.toUpperCase()}: ${ult.name.toUpperCase()}!`,
@@ -841,9 +1009,11 @@ export class BattleScene extends Phaser.Scene {
     isPoison: boolean
   ): void {
     if (!target.alive) return;
+    const tankReduction = target.role === 'Tank' && !isPoison ? 0.88 : 1.0;
+    const raidEnrageBonus = this.isBossRaid && this.raidEnraged && target.team === 'enemy' ? 1.25 : 1.0;
     const mitigation = isPoison ? 1 : 100 / (100 + target.defense * 0.65);
-    const dmg = Math.max(12, Math.round(rawDmg * mitigation));
-    target.hp = Math.max(0, target.hp - dmg);
+    let dmg = Math.max(12, Math.round(rawDmg * mitigation * tankReduction * raidEnrageBonus));
+
     if (attacker) {
       attacker.damageDealt += dmg;
     }
@@ -851,14 +1021,39 @@ export class BattleScene extends Phaser.Scene {
       this.raidTotalDamage += dmg;
     }
 
+    // Absorb damage with Tank Shield first!
+    if (target.shield > 0) {
+      const absorbed = Math.min(target.shield, dmg);
+      target.shield -= absorbed;
+      dmg -= absorbed;
+    }
+
+    target.hp = Math.max(0, target.hp - dmg);
+
     // Target gains energy when hit
     this.addEnergy(target, 10);
 
-    // Hit flash
+    // Hit flash & subtle recoil knockback on Crits
     target.sprite.setTint(isPoison ? 0x66ff66 : 0xff7777);
     this.time.delayedCall(90, () => {
-      if (target.alive) target.sprite.clearTint();
+      if (target.alive) {
+        if (this.isBossRaid && this.raidEnraged && target.team === 'enemy') {
+          target.sprite.setTint(0xff9988);
+        } else {
+          target.sprite.clearTint();
+        }
+      }
     });
+    if (isCrit && !target.isBoss) {
+      const pushDir = target.team === 'enemy' ? 1 : -1;
+      const origX = target.x;
+      this.tweens.add({
+        targets: target.container,
+        x: Phaser.Math.Clamp(origX + pushDir * 10, 150, 1130),
+        duration: 70,
+        yoyo: true,
+      });
+    }
 
     // Floating damage number
     this.spawnFloatingText(
@@ -891,8 +1086,10 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private updateUnitBars(unit: CombatUnit): void {
-    const barW = unit.isBoss ? 76 : 54;
+    const barW = unit.isBoss ? 78 : 56;
     unit.hpBarFill.width = Math.max(0, barW * (unit.hp / unit.maxHp));
+    unit.shieldBarFill.width =
+      unit.maxShield > 0 ? Math.max(0, barW * (unit.shield / unit.maxShield)) : 0;
     unit.enBarFill.width = Math.max(0, barW * (unit.energy / 100));
     unit.enBarFill.setFillStyle(unit.energy >= 100 ? 0xffd54f : 0x3bb4f2);
   }
@@ -1017,6 +1214,7 @@ export class BattleScene extends Phaser.Scene {
     if (this.mode === 'ended') return;
     this.mode = 'ended';
     soundEngine.play(victory ? 'victory' : 'defeat');
+    if (victory) haptics.success();
 
     // Winners play Row 2 Victory animation!
     const winTeam = victory ? 'player' : 'enemy';
@@ -1131,12 +1329,24 @@ export class BattleScene extends Phaser.Scene {
         };
       });
 
+    const bossUnit = this.units.find((u) => u.team === 'enemy' && u.isBoss && u.alive);
+    const bossInfo = bossUnit
+      ? {
+          name: bossUnit.name,
+          spriteKey: bossUnit.spriteKey,
+          hp: bossUnit.hp,
+          maxHp: bossUnit.maxHp,
+          enraged: this.raidEnraged,
+        }
+      : null;
+
     window.dispatchEvent(
       new CustomEvent('citadel:hud-update', {
         detail: {
           mode: this.mode,
           isBossRaid: this.isBossRaid,
           raidTotalDamage: this.raidTotalDamage,
+          bossInfo,
           elapsedSec: Math.floor(this.battleElapsedMs / 1000),
           remainingSec: Math.max(0, Math.ceil((this.maxBattleTimeMs - this.battleElapsedMs) / 1000)),
           heroes,

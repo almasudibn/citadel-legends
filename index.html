@@ -430,23 +430,135 @@
       transition: box-shadow 0.2s, border-color 0.2s;
     }
     .roster-card.just-upgraded {
-      border-color: #52f294 !important;
-      box-shadow: 0 0 18px rgba(82, 242, 148, 0.55), inset 0 0 18px rgba(82, 242, 148, 0.16);
+      border-color: #ffd54f !important;
+      box-shadow: 0 0 14px rgba(255, 213, 79, 0.55), inset 0 0 12px rgba(255, 213, 79, 0.14);
     }
-    .lvlup-banner {
-      background: linear-gradient(90deg, rgba(56, 199, 117, 0.25), rgba(245, 210, 122, 0.25));
-      border: 1px solid rgba(82, 242, 148, 0.65);
-      color: #8bf5b5;
+
+    /* FILTER & SORT TOOLBAR */
+    .filter-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 12px;
+      padding: 8px 10px;
+      background: rgba(16, 12, 9, 0.72);
+      border: 1px solid rgba(245, 210, 122, 0.2);
+      border-radius: 10px;
+    }
+    .filter-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .filter-label {
       font-size: 10px;
       font-weight: 800;
-      text-align: center;
-      padding: 3px 6px;
-      border-radius: 6px;
-      animation: lvlPop 0.22s ease-out;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      margin-right: 2px;
     }
-    @keyframes lvlPop {
-      from { transform: scale(0.92); opacity: 0.4; }
-      to { transform: scale(1); opacity: 1; }
+    .pill-btn {
+      background: rgba(38, 29, 21, 0.92);
+      color: var(--text-muted);
+      border: 1px solid rgba(142, 107, 53, 0.45);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .pill-btn.active {
+      background: linear-gradient(180deg, #e5a93c 0%, #ad6c19 100%);
+      color: #1a1108;
+      border-color: #ffe394;
+    }
+
+    /* GIANT BOSS HP BAR & RAID TIER BAR */
+    .boss-hud {
+      position: fixed;
+      top: 86px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(440px, 68vw);
+      background: rgba(18, 12, 10, 0.9);
+      border: 1.5px solid rgba(224, 83, 71, 0.75);
+      border-radius: 10px;
+      padding: 5px 10px 6px;
+      pointer-events: none;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+    }
+    .boss-hud.enraged {
+      border-color: #ff4757;
+      box-shadow: 0 0 18px rgba(255, 71, 87, 0.65);
+    }
+    .boss-hud-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 800;
+      margin-bottom: 4px;
+    }
+    .boss-bar-track {
+      width: 100%;
+      height: 10px;
+      background: #0d0807;
+      border-radius: 5px;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+    .boss-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #c0392b, #ff5e57);
+      transition: width 0.12s;
+    }
+    .boss-bar-fill.raid-tier {
+      background: linear-gradient(90deg, #e5a93c, #ffd54f, #52f294);
+    }
+
+    /* ULTIMATE CUT-IN BANNER */
+    .ult-cutin {
+      position: fixed;
+      left: 0;
+      top: 38%;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 24px 8px 14px;
+      background: linear-gradient(90deg, rgba(20, 14, 9, 0.96) 0%, rgba(168, 112, 24, 0.88) 72%, transparent 100%);
+      border-top: 2px solid #ffe49c;
+      border-bottom: 2px solid #ffe49c;
+      pointer-events: none;
+      z-index: 45;
+      animation: cutinSlide 0.95s ease-out forwards;
+    }
+    .ult-cutin img {
+      width: 58px;
+      height: 58px;
+      object-fit: contain;
+      filter: drop-shadow(0 0 10px rgba(255, 213, 79, 0.85));
+    }
+    .ult-cutin-name {
+      font-size: 11px;
+      font-weight: 800;
+      color: #ffe49c;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+    }
+    .ult-cutin-title {
+      font-family: Georgia, serif;
+      font-size: 20px;
+      font-weight: 900;
+      color: #ffffff;
+      text-shadow: 0 2px 8px #000;
+    }
+    @keyframes cutinSlide {
+      0% { transform: translateX(-110%); opacity: 0; }
+      18% { transform: translateX(0); opacity: 1; }
+      78% { transform: translateX(8px); opacity: 1; }
+      100% { transform: translateX(-30px); opacity: 0; }
     }
     .roster-card.Legendary { border-color: #f0b849; box-shadow: inset 0 0 18px rgba(240, 184, 73, 0.12); }
     .roster-card.Epic { border-color: #a963e0; }

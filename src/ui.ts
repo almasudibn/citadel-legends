@@ -8,20 +8,32 @@ import {
   getStarAscendCost,
 } from './data/heroes';
 import { CAMPAIGN_STAGES, getStageDef } from './data/stages';
+import { haptics } from './haptics';
 import type { BattleScene } from './scenes/BattleScene';
 import {
   ascendHeroStar,
+  autoBuildBestSquad,
   claimAfkRewards,
   getAfkRewards,
   getSquadPower,
   levelUpHero,
+  levelUpHeroMulti,
   performSummon,
   persistSave,
   type SummonPullResult,
 } from './state';
-import type { BattleHeroSnapshot, BattleResult, SaveState } from './types';
+import type { BattleHeroSnapshot, BattleResult, FactionId, HeroRole, SaveState } from './types';
 
 type ActiveModal = null | 'heroes' | 'formation' | 'tavern' | 'stages' | 'raid' | 'result';
+type HeroSortKey = 'power' | 'hp' | 'atk' | 'def' | 'level' | 'stars';
+
+interface BossHudInfo {
+  name: string;
+  spriteKey: string;
+  hp: number;
+  maxHp: number;
+  enraged: boolean;
+}
 
 export class UIController {
   private root: HTMLElement;
@@ -29,6 +41,7 @@ export class UIController {
   private battleMode: 'preview' | 'fighting' | 'ended' = 'preview';
   private isBossRaid = false;
   private raidTotalDamage = 0;
+  private bossInfo: BossHudInfo | null = null;
   private remainingSec = 90;
   private battleHeroes: BattleHeroSnapshot[] = [];
   private activeModal: ActiveModal = null;
@@ -38,9 +51,12 @@ export class UIController {
   private toastTimer: number | null = null;
   private toastMsg = '';
   private heroOrderCache: string[] = [];
+  private heroSortBy: HeroSortKey = 'power';
+  private heroFilterFaction: 'all' | FactionId = 'all';
+  private heroFilterRole: 'all' | HeroRole = 'all';
   private lastUpgradedHeroId: string | null = null;
-  private lastUpgradeDelta = '';
   private upgradeFlashTimer: number | null = null;
+  private cutinTimer: number | null = null;
 
   constructor(root: HTMLElement, save: SaveState) {
     this.root = root;
@@ -64,12 +80,14 @@ export class UIController {
         mode: 'preview' | 'fighting' | 'ended';
         isBossRaid?: boolean;
         raidTotalDamage?: number;
+        bossInfo?: BossHudInfo | null;
         remainingSec: number;
         heroes: BattleHeroSnapshot[];
       };
       this.battleMode = detail.mode;
       this.isBossRaid = Boolean(detail.isBossRaid);
       this.raidTotalDamage = detail.raidTotalDamage || 0;
+      this.bossInfo = detail.bossInfo || null;
       this.remainingSec = detail.remainingSec;
       this.battleHeroes = detail.heroes;
       if (this.battleMode === 'fighting') {
@@ -77,6 +95,12 @@ export class UIController {
       } else {
         this.render();
       }
+    });
+
+    // Ultimate Cut-In cinematic overlay
+    window.addEventListener('citadel:ult-cutin', (ev: Event) => {
+      const d = (ev as CustomEvent).detail as { name: string; spriteKey: string; ultName: string };
+      this.showUltimateCutIn(d.name, d.spriteKey, d.ultName);
     });
 
     // Refresh HUD when player swaps hero positions directly on the arena
@@ -125,7 +149,61 @@ export class UIController {
     this.toastTimer = window.setTimeout(() => {
       this.toastMsg = '';
       this.render();
-    }, 2400);
+    }, 2200);
+  }
+
+  private showUltimateCutIn(name: string, spriteKey: string, ultName: string): void {
+    const existing = document.getElementById('ult-cutin-el');
+    if (existing) existing.remove();
+    const el = document.createElement('div');
+    el.id = 'ult-cutin-el';
+    el.className = 'ult-cutin';
+    el.innerHTML = `
+      <img src="assets/sprites/${spriteKey}.png" alt="${name}" />
+      <div>
+        <div class="ult-cutin-name">⚡ ${name}</div>
+        <div class="ult-cutin-title">${ultName}</div>
+      </div>
+    `;
+    document.body.appendChild(el);
+    if (this.cutinTimer) window.clearTimeout(this.cutinTimer);
+    this.cutinTimer = window.setTimeout(() => {
+      el.remove();
+    }, 980);
+  }
+
+  private getRaidTierProgress(dmg: number): { label: string; nextGoal: number; pct: number } {
+    if (dmg >= 100000) return { label: '🏆 MYTHIC TIER', nextGoal: 100000, pct: 100 };
+    if (dmg >= 50000) return { label: '🥇 GOLD → MYTHIC', nextGoal: 100000, pct: Math.round(((dmg - 50000) / 50000) * 100) };
+    if (dmg >= 25000) return { label: '🥈 SILVER → GOLD', nextGoal: 50000, pct: Math.round(((dmg - 25000) / 25000) * 100) };
+    if (dmg >= 10000) return { label: '🥉 BRONZE → SILVER', nextGoal: 25000, pct: Math.round(((dmg - 10000) / 15000) * 100) };
+    return { label: '⚔️ IRON → BRONZE', nextGoal: 10000, pct: Math.round((dmg / 10000) * 100) };
+  }
+
+  private renderBossHudHtml(): string {
+    if (this.battleMode !== 'fighting' || !this.bossInfo) return '';
+    if (this.isBossRaid) {
+      const tp = this.getRaidTierProgress(this.raidTotalDamage);
+      return `
+        <div class="boss-hud ${this.bossInfo.enraged ? 'enraged' : ''}" id="boss-hud">
+          <div class="boss-hud-head">
+            <span style="color:#ffd54f">🐉 ${this.bossInfo.name}${this.bossInfo.enraged ? ' <span style="color:#ff5e57">🔥 ENRAGED!</span>' : ''}</span>
+            <span style="color:#8bf5b5">${tp.label} (${this.raidTotalDamage.toLocaleString()} / ${tp.nextGoal.toLocaleString()})</span>
+          </div>
+          <div class="boss-bar-track"><div class="boss-bar-fill raid-tier" id="boss-bar-fill" style="width:${tp.pct}%"></div></div>
+        </div>
+      `;
+    }
+    const pct = Math.max(0, Math.min(100, Math.round((this.bossInfo.hp / this.bossInfo.maxHp) * 100)));
+    return `
+      <div class="boss-hud" id="boss-hud">
+        <div class="boss-hud-head">
+          <span style="color:#ff8a80">👑 BOSS: ${this.bossInfo.name}</span>
+          <span style="color:#f4ebd9" id="boss-hp-text">${this.bossInfo.hp.toLocaleString()} / ${this.bossInfo.maxHp.toLocaleString()} (${pct}%)</span>
+        </div>
+        <div class="boss-bar-track"><div class="boss-bar-fill" id="boss-bar-fill" style="width:${pct}%"></div></div>
+      </div>
+    `;
   }
 
   public render(): void {
@@ -170,7 +248,7 @@ export class UIController {
       this.battleMode === 'fighting'
         ? `<div class="battle-timer" id="battle-timer">⏱ ${this.remainingSec}s${
             this.isBossRaid ? ` &nbsp;|&nbsp; 🔥 DMG: ${this.raidTotalDamage.toLocaleString()}` : ''
-          }</div>`
+          }</div>${this.renderBossHudHtml()}`
         : '';
 
     const bottomBarHtml =
@@ -273,6 +351,29 @@ export class UIController {
         ? `⏱ ${this.remainingSec}s  |  🔥 DMG: ${this.raidTotalDamage.toLocaleString()}`
         : `⏱ ${this.remainingSec}s`;
     }
+    const bossHud = this.root.querySelector('#boss-hud') as HTMLElement | null;
+    if (bossHud && this.bossInfo) {
+      const fill = bossHud.querySelector('#boss-bar-fill') as HTMLElement | null;
+      if (this.isBossRaid) {
+        bossHud.classList.toggle('enraged', this.bossInfo.enraged);
+        const tp = this.getRaidTierProgress(this.raidTotalDamage);
+        const head = bossHud.querySelector('.boss-hud-head');
+        if (head) {
+          head.innerHTML = `
+            <span style="color:#ffd54f">🐉 ${this.bossInfo.name}${this.bossInfo.enraged ? ' <span style="color:#ff5e57">🔥 ENRAGED!</span>' : ''}</span>
+            <span style="color:#8bf5b5">${tp.label} (${this.raidTotalDamage.toLocaleString()} / ${tp.nextGoal.toLocaleString()})</span>
+          `;
+        }
+        if (fill) fill.style.width = `${tp.pct}%`;
+      } else {
+        const pct = Math.max(0, Math.min(100, Math.round((this.bossInfo.hp / this.bossInfo.maxHp) * 100)));
+        if (fill) fill.style.width = `${pct}%`;
+        const hpTxt = bossHud.querySelector('#boss-hp-text');
+        if (hpTxt) hpTxt.textContent = `${this.bossInfo.hp.toLocaleString()} / ${this.bossInfo.maxHp.toLocaleString()} (${pct}%)`;
+      }
+    } else if (bossHud && !this.bossInfo) {
+      bossHud.style.display = 'none';
+    }
     const rowEl = this.root.querySelector('#hero-cards-row');
     if (!rowEl) {
       this.render();
@@ -372,25 +473,113 @@ export class UIController {
     `;
   }
 
+  private computeSortedHeroIds(): string[] {
+    const allIds = Object.keys(this.save.roster);
+    return [...allIds].sort((idA, idB) => {
+      const oa = this.save.roster[idA];
+      const ob = this.save.roster[idB];
+      const ha = HERO_MAP[idA];
+      const hb = HERO_MAP[idB];
+      if (!oa || !ob || !ha || !hb) return 0;
+      const sa = getHeroStats(ha, oa);
+      const sb = getHeroStats(hb, ob);
+      switch (this.heroSortBy) {
+        case 'hp':
+          return sb.maxHp - sa.maxHp;
+        case 'atk':
+          return sb.atk - sa.atk;
+        case 'def':
+          return sb.defense - sa.defense;
+        case 'level':
+          return ob.level - oa.level || sb.power - sa.power;
+        case 'stars':
+          return ob.stars - oa.stars || sb.power - sa.power;
+        case 'power':
+        default:
+          return sb.power - sa.power;
+      }
+    });
+  }
+
   private renderHeroesModal(): string {
-    // Keep hero order stable while modal is open so upgraded cards never jump away
+    // Keep hero order stable while upgrading so cards never jump around; only re-sort when sort/filter changes or modal opens
     const allIds = Object.keys(this.save.roster);
     if (
       this.heroOrderCache.length !== allIds.length ||
       this.heroOrderCache.some((id) => !this.save.roster[id])
     ) {
-      this.heroOrderCache = [...allIds].sort((idA, idB) => {
-        const depA = this.save.formation.includes(idA) ? 1 : 0;
-        const depB = this.save.formation.includes(idB) ? 1 : 0;
-        if (depA !== depB) return depB - depA;
-        const ha = HERO_MAP[idA];
-        const hb = HERO_MAP[idB];
-        const pa = ha ? getHeroStats(ha, this.save.roster[idA]).power : 0;
-        const pb = hb ? getHeroStats(hb, this.save.roster[idB]).power : 0;
-        return pb - pa;
-      });
+      this.heroOrderCache = this.computeSortedHeroIds();
     }
-    const ownedList = this.heroOrderCache.map((id) => this.save.roster[id]).filter(Boolean);
+
+    const ownedList = this.heroOrderCache
+      .map((id) => this.save.roster[id])
+      .filter((owned) => {
+        if (!owned) return false;
+        const def = HERO_MAP[owned.heroId];
+        if (!def) return false;
+        if (this.heroFilterFaction !== 'all' && def.faction !== this.heroFilterFaction) return false;
+        if (this.heroFilterRole !== 'all' && def.role !== this.heroFilterRole) return false;
+        return true;
+      });
+
+    const sortOptions: Array<{ key: HeroSortKey; label: string }> = [
+      { key: 'power', label: '⚡ Power' },
+      { key: 'hp', label: '❤️ HP' },
+      { key: 'atk', label: '⚔️ ATK' },
+      { key: 'def', label: '🛡️ DEF' },
+      { key: 'level', label: '📈 Lv' },
+      { key: 'stars', label: '★ Stars' },
+    ];
+    const factionOptions: Array<{ key: 'all' | FactionId; label: string }> = [
+      { key: 'all', label: 'All' },
+      { key: 'nusantara', label: '🐉 Nusantara' },
+      { key: 'rome', label: '🏛️ Rome' },
+      { key: 'greece', label: '🛡️ Greece' },
+      { key: 'persia', label: '🌙 Persia' },
+      { key: 'egypt', label: '☀️ Egypt' },
+      { key: 'universal', label: '✨ Univ' },
+    ];
+    const roleOptions: Array<{ key: 'all' | HeroRole; label: string }> = [
+      { key: 'all', label: 'All' },
+      { key: 'Tank', label: 'Tank' },
+      { key: 'Warrior', label: 'Warrior' },
+      { key: 'Ranger', label: 'Ranger' },
+      { key: 'Mage', label: 'Mage' },
+      { key: 'Support', label: 'Support' },
+      { key: 'Assassin', label: 'Assassin' },
+    ];
+
+    const toolbarHtml = `
+      <div class="filter-toolbar">
+        <div class="filter-group">
+          <span class="filter-label">Sort:</span>
+          ${sortOptions
+            .map(
+              (o) =>
+                `<button class="pill-btn ${this.heroSortBy === o.key ? 'active' : ''}" data-sort-heroes="${o.key}">${o.label}</button>`
+            )
+            .join('')}
+        </div>
+        <div class="filter-group">
+          <span class="filter-label">Faction:</span>
+          ${factionOptions
+            .map(
+              (o) =>
+                `<button class="pill-btn ${this.heroFilterFaction === o.key ? 'active' : ''}" data-filter-faction="${o.key}">${o.label}</button>`
+            )
+            .join('')}
+        </div>
+        <div class="filter-group">
+          <span class="filter-label">Role:</span>
+          ${roleOptions
+            .map(
+              (o) =>
+                `<button class="pill-btn ${this.heroFilterRole === o.key ? 'active' : ''}" data-filter-role="${o.key}">${o.label}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
 
     const cards = ownedList
       .map((owned) => {
@@ -407,7 +596,6 @@ export class UIController {
 
         return `
           <div class="roster-card ${def.rarity} ${isJustUpgraded ? 'just-upgraded' : ''}">
-            ${isJustUpgraded && this.lastUpgradeDelta ? `<div class="lvlup-banner">⬆ ${this.lastUpgradeDelta}</div>` : ''}
             <div class="rc-head">
               <img src="assets/sprites/${def.spriteKey}.png" alt="${def.name}" />
               <div>
@@ -423,14 +611,17 @@ export class UIController {
               <span style="color:#ffd54f">⚡ ${stats.power}</span>
             </div>
             <div class="rc-ult"><strong>Ult — ${def.ultimate.name}:</strong> ${def.ultimate.description}</div>
-            <div style="display:flex;gap:6px;margin-top:auto;">
-              <button class="btn-primary" style="flex:1" data-levelup="${def.id}" ${canLvl ? '' : 'disabled'}>
+            <div style="display:flex;gap:5px;margin-top:auto;">
+              <button class="btn-primary" style="flex:1;padding:6px 6px" data-levelup="${def.id}" ${canLvl ? '' : 'disabled'}>
                 Lv+1 (🪙${cost.gold}${cost.shards > 0 ? ` ✨${cost.shards}` : ''})
+              </button>
+              <button class="btn-secondary" style="padding:6px 8px" data-levelup5="${def.id}" ${canLvl ? '' : 'disabled'} title="Upgrade up to 5 levels at once">
+                +5
               </button>
               ${
                 owned.stars < 5
-                  ? `<button class="btn-secondary" data-ascend="${def.id}" ${canAscend ? '' : 'disabled'}>★+1 (${owned.shards}/${starCost})</button>`
-                  : `<span style="font-size:11px;color:#ffd54f;align-self:center;font-weight:800">MAX ★</span>`
+                  ? `<button class="btn-secondary" style="padding:6px 8px" data-ascend="${def.id}" ${canAscend ? '' : 'disabled'}>★+1 (${owned.shards}/${starCost})</button>`
+                  : `<span style="font-size:10px;color:#ffd54f;align-self:center;font-weight:800">MAX ★</span>`
               }
             </div>
           </div>
@@ -442,11 +633,12 @@ export class UIController {
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="modal-header">
-            <h2>🛡️ Hero Barracks & Upgrades</h2>
+            <h2>🛡️ Hero Barracks & Upgrades (${ownedList.length}/${allIds.length})</h2>
             <button class="modal-close" data-action="close-modal">✕ Close</button>
           </div>
           <div class="modal-body">
-            <div class="grid-cards">${cards}</div>
+            ${toolbarHtml}
+            ${ownedList.length > 0 ? `<div class="grid-cards">${cards}</div>` : `<div style="text-align:center;padding:28px;color:#b7a88e">No heroes match this filter.</div>`}
           </div>
         </div>
       </div>
@@ -516,9 +708,15 @@ export class UIController {
         <div class="modal-card">
           <div class="modal-header">
             <h2>📐 5v5 Squad Formation — <span style="font-size:14px;color:#8bf5b5">${syn.label}</span></h2>
-            <button class="modal-close" data-action="close-modal">✕ Done</button>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="btn-primary" data-action="auto-best-squad">⚡ Auto-Best Squad</button>
+              <button class="modal-close" data-action="close-modal">✕ Done</button>
+            </div>
           </div>
           <div class="modal-body">
+            <div style="font-size:11px;color:#d5c5a8;margin-bottom:10px;background:rgba(245,210,122,0.08);border:1px solid rgba(245,210,122,0.2);border-radius:8px;padding:6px 10px">
+              <strong>Faction Counter (+20% DMG):</strong> 🏛️ Rome ➔ 🛡️ Greece ➔ 🌙 Persia ➔ ☀️ Egypt ➔ 🐉 Nusantara ➔ 🏛️ Rome
+            </div>
             <div class="formation-layout">
               <div>
                 <div style="font-size:12px;color:#b7a88e;margin-bottom:8px">1. Pick a slot below, then click a hero on the right:</div>
@@ -726,6 +924,11 @@ export class UIController {
           soundEngine.play('select');
           this.activeModal = 'formation';
           this.render();
+        } else if (act === 'auto-best-squad') {
+          autoBuildBestSquad(this.save);
+          soundEngine.play('buff');
+          haptics.medium();
+          this.showToast('⚡ Auto-equipped strongest 5v5 squad!');
         } else if (act === 'open-tavern') {
           soundEngine.play('select');
           this.activeModal = 'tavern';
@@ -797,7 +1000,31 @@ export class UIController {
       });
     });
 
-    // Hero level up
+    // Hero sort & filter controls
+    this.root.querySelectorAll('[data-sort-heroes]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.heroSortBy = el.getAttribute('data-sort-heroes') as HeroSortKey;
+        this.heroOrderCache = this.computeSortedHeroIds();
+        this.render();
+      });
+    });
+    this.root.querySelectorAll('[data-filter-faction]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.heroFilterFaction = el.getAttribute('data-filter-faction') as 'all' | FactionId;
+        this.render();
+      });
+    });
+    this.root.querySelectorAll('[data-filter-role]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.heroFilterRole = el.getAttribute('data-filter-role') as 'all' | HeroRole;
+        this.render();
+      });
+    });
+
+    // Hero level up (+1) — uses toast notification (like star ascend) + subtle glow, zero card height shift!
     this.root.querySelectorAll('[data-levelup]').forEach((el) => {
       el.addEventListener('click', () => {
         const id = el.getAttribute('data-levelup')!;
@@ -806,19 +1033,46 @@ export class UIController {
         const before = def && owned ? getHeroStats(def, owned) : null;
         if (levelUpHero(this.save, id)) {
           soundEngine.play('level_up');
+          haptics.light();
           const after = def && this.save.roster[id] ? getHeroStats(def, this.save.roster[id]) : null;
           this.lastUpgradedHeroId = id;
-          this.lastUpgradeDelta =
-            before && after
-              ? `Lv.${this.save.roster[id].level}! +${after.maxHp - before.maxHp} HP • +${after.atk - before.atk} ATK • +${after.power - before.power} ⚡`
-              : `Lv.${this.save.roster[id]?.level || ''}!`;
           if (this.upgradeFlashTimer) window.clearTimeout(this.upgradeFlashTimer);
           this.upgradeFlashTimer = window.setTimeout(() => {
             this.lastUpgradedHeroId = null;
-            this.lastUpgradeDelta = '';
             if (this.activeModal === 'heroes') this.render();
-          }, 1500);
-          this.render();
+          }, 650);
+          const msg =
+            before && after
+              ? `⬆ ${def?.name} Lv.${this.save.roster[id].level}! (+${after.maxHp - before.maxHp} HP • +${after.atk - before.atk} ATK • +${after.power - before.power} ⚡)`
+              : `⬆ ${def?.name} Lv.${this.save.roster[id]?.level || ''}!`;
+          this.showToast(msg);
+        }
+      });
+    });
+
+    // Hero level up (+5)
+    this.root.querySelectorAll('[data-levelup5]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-levelup5')!;
+        const def = HERO_MAP[id];
+        const owned = this.save.roster[id];
+        const before = def && owned ? getHeroStats(def, owned) : null;
+        const gained = levelUpHeroMulti(this.save, id, 5);
+        if (gained > 0) {
+          soundEngine.play('level_up');
+          haptics.medium();
+          const after = def && this.save.roster[id] ? getHeroStats(def, this.save.roster[id]) : null;
+          this.lastUpgradedHeroId = id;
+          if (this.upgradeFlashTimer) window.clearTimeout(this.upgradeFlashTimer);
+          this.upgradeFlashTimer = window.setTimeout(() => {
+            this.lastUpgradedHeroId = null;
+            if (this.activeModal === 'heroes') this.render();
+          }, 700);
+          const msg =
+            before && after
+              ? `⬆ ${def?.name} +${gained} Lv (Lv.${this.save.roster[id].level})! (+${after.maxHp - before.maxHp} HP • +${after.atk - before.atk} ATK • +${after.power - before.power} ⚡)`
+              : `⬆ ${def?.name} +${gained} Lv!`;
+          this.showToast(msg);
         }
       });
     });
@@ -829,6 +1083,7 @@ export class UIController {
         const id = el.getAttribute('data-ascend')!;
         if (ascendHeroStar(this.save, id)) {
           soundEngine.play('victory');
+          haptics.success();
           this.showToast(`${HERO_MAP[id]?.name || 'Hero'} ascended to ★${this.save.roster[id].stars}!`);
         }
       });

@@ -40,6 +40,26 @@ const PROP_AND_CITADEL_KEYS = [
   'tombstone',
   'spike_trap',
   'relic_chest',
+  'palm_oasis',
+  'forest_tile',
+  'hills_tile',
+  'stone_gate',
+  'ancient_ruins',
+  'watchtower_lv3',
+  'ballista_lv3',
+];
+
+const MAP_KEYS = [
+  'bronze_frontier',
+  'river_crossing',
+  'silvan_ambush',
+  'desert_oasis',
+  'sultan_dunes',
+  'mountain_pass',
+  'alpine_citadel',
+  'twin_roads',
+  'imperial_siege',
+  'grand_empire',
 ];
 
 export class BootScene extends Phaser.Scene {
@@ -106,6 +126,11 @@ export class BootScene extends Phaser.Scene {
     // Load citadels & props
     for (const p of PROP_AND_CITADEL_KEYS) {
       this.load.image(p, `assets/sprites/${p}.png`);
+    }
+
+    // Load map horizon illustrations
+    for (const m of MAP_KEYS) {
+      this.load.image(`map_${m}`, `assets/maps/${m}.jpg`);
     }
   }
 
