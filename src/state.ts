@@ -152,8 +152,25 @@ export function levelUpHeroMulti(state: SaveState, heroId: string, maxSteps: num
   return gained;
 }
 
+export function resetHeroLevel(state: SaveState, heroId: string): { gold: number; shards: number } | null {
+  const owned = state.roster[heroId];
+  if (!owned || owned.level <= 1) return null;
+  let refundGold = 0;
+  let refundShards = 0;
+  for (let lv = 1; lv < owned.level; lv++) {
+    const c = getLevelUpCost(lv);
+    refundGold += c.gold;
+    refundShards += c.shards;
+  }
+  owned.level = 1;
+  state.gold += refundGold;
+  state.shards += refundShards;
+  persistSave(state);
+  return { gold: refundGold, shards: refundShards };
+}
+
 export function autoBuildBestSquad(state: SaveState): void {
-  const ownedList = Object.values(state.roster)
+  const all = Object.values(state.roster)
     .map((o) => {
       const def = HERO_MAP[o.heroId];
       return def ? { def, owned: o, power: getHeroStats(def, o).power } : null;
@@ -161,16 +178,74 @@ export function autoBuildBestSquad(state: SaveState): void {
     .filter((x): x is NonNullable<typeof x> => Boolean(x))
     .sort((a, b) => b.power - a.power);
 
-  const top5 = ownedList.slice(0, 5);
-  // Place Tanks & Warriors in Frontline (slots 0, 1), Rangers/Mages/Supports/Assassins in Backline (2, 3, 4)
-  const frontline = top5.filter((x) => x.def.role === 'Tank' || x.def.role === 'Warrior');
-  const backline = top5.filter((x) => x.def.role !== 'Tank' && x.def.role !== 'Warrior');
-  const ordered = [...frontline, ...backline].slice(0, 5);
+  if (all.length === 0) return;
+
+  const picked: typeof all = [];
+  const take = (item: (typeof all)[number] | undefined) => {
+    if (item && !picked.includes(item) && picked.length < 5) {
+      picked.push(item);
+    }
+  };
+
+  // 1. Always secure strongest Tank (or Warrior) for Frontline Slot 0
+  const tanks = all.filter((x) => x.def.role === 'Tank');
+  const warriors = all.filter((x) => x.def.role === 'Warrior');
+  const frontPool = [...tanks, ...warriors].sort((a, b) => b.power - a.power);
+  take(tanks[0] || frontPool[0]);
+
+  // 2. Secure second strongest Frontliner (Tank or Warrior) for Slot 1
+  take(frontPool.find((x) => !picked.includes(x)));
+
+  // 3. Always secure strongest Support/Healer if owned (keeps squad alive!)
+  const supports = all.filter((x) => x.def.role === 'Support');
+  take(supports[0]);
+
+  // 4. Fill remaining slots with highest effective score (power + small faction synergy bonus)
+  while (picked.length < 5) {
+    const remaining = all.filter((x) => !picked.includes(x));
+    if (remaining.length === 0) break;
+    const facCounts: Record<string, number> = {};
+    for (const p of picked) {
+      if (p.def.faction !== 'universal') {
+        facCounts[p.def.faction] = (facCounts[p.def.faction] || 0) + 1;
+      }
+    }
+    remaining.sort((a, b) => {
+      const bonusA = (facCounts[a.def.faction] || 0) >= 2 ? 1.12 : 1.0;
+      const bonusB = (facCounts[b.def.faction] || 0) >= 2 ? 1.12 : 1.0;
+      return b.power * bonusB - a.power * bonusA;
+    });
+    take(remaining[0]);
+  }
+
+  // Assign Frontline (Slots 0, 1) to Tanks/Warriors, Backline (Slots 2, 3, 4) to Ranged/Mage/Support/Assassin
+  const frontFinal = picked
+    .filter((x) => x.def.role === 'Tank' || x.def.role === 'Warrior')
+    .sort((a, b) => (a.def.role === 'Tank' ? -1 : 1) - (b.def.role === 'Tank' ? -1 : 1) || b.power - a.power);
+  const backFinal = picked.filter((x) => !frontFinal.includes(x)).sort((a, b) => b.power - a.power);
 
   const nextFormation: (string | null)[] = [null, null, null, null, null];
-  ordered.forEach((item, idx) => {
-    nextFormation[idx] = item.def.id;
+  const frontSlots = frontFinal.slice(0, 2);
+  const overflowFront = frontFinal.slice(2);
+  const backSlots = [...backFinal, ...overflowFront].slice(0, 3);
+
+  frontSlots.forEach((item, i) => {
+    nextFormation[i] = item.def.id;
   });
+  backSlots.forEach((item, i) => {
+    nextFormation[2 + i] = item.def.id;
+  });
+  // If fewer than 2 frontliners, pull from backSlots into empty front slots
+  for (let i = 0; i < 2; i++) {
+    if (!nextFormation[i]) {
+      const donorIdx = nextFormation.findIndex((id, idx) => idx >= 2 && id !== null);
+      if (donorIdx >= 0) {
+        nextFormation[i] = nextFormation[donorIdx];
+        nextFormation[donorIdx] = null;
+      }
+    }
+  }
+
   state.formation = nextFormation;
   persistSave(state);
 }

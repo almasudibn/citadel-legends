@@ -20,6 +20,7 @@ import {
   levelUpHeroMulti,
   performSummon,
   persistSave,
+  resetHeroLevel,
   type SummonPullResult,
 } from './state';
 import type { BattleHeroSnapshot, BattleResult, FactionId, HeroRole, SaveState } from './types';
@@ -54,6 +55,8 @@ export class UIController {
   private heroSortBy: HeroSortKey = 'power';
   private heroFilterFaction: 'all' | FactionId = 'all';
   private heroFilterRole: 'all' | HeroRole = 'all';
+  private formFilterFaction: 'all' | FactionId = 'all';
+  private formFilterRole: 'all' | HeroRole = 'all';
   private lastUpgradedHeroId: string | null = null;
   private upgradeFlashTimer: number | null = null;
   private cutinTimer: number | null = null;
@@ -106,6 +109,12 @@ export class UIController {
     // Refresh HUD when player swaps hero positions directly on the arena
     window.addEventListener('citadel:formation-swapped', () => {
       this.showToast('Squad positions swapped!');
+    });
+
+    // Show enemy inspect info when tapping an enemy in pre-battle
+    window.addEventListener('citadel:enemy-inspect', (ev: Event) => {
+      const info = (ev as CustomEvent).detail as string;
+      this.showToast(info);
     });
 
     // Listen for battle end
@@ -215,6 +224,9 @@ export class UIController {
     const squadPower = getSquadPower(this.save);
     const syn = computeFactionSynergy(this.save.formation);
     const afk = getAfkRewards(this.save);
+    const chapterFactions: FactionId[] = ['rome', 'persia', 'greece', 'rome', 'egypt', 'nusantara'];
+    const enemyFac = chapterFactions[(stage.chapter - 1) % chapterFactions.length] || 'universal';
+    const enemyFacInfo = FACTION_INFO[enemyFac];
 
     const topBarHtml = `
       <div class="top-bar">
@@ -223,7 +235,7 @@ export class UIController {
           <div class="stage-pill" data-action="open-stages" title="Select Campaign Stage">
             <div>
               <div class="stage-title">Stage ${stage.id}: ${stage.name}${stage.isBossStage ? ' 👑' : ''}</div>
-              <div class="stage-sub">${stage.chapterName}</div>
+              <div class="stage-sub">${stage.chapterName} • vs ${enemyFacInfo.badge} ${enemyFacInfo.name}</div>
             </div>
           </div>
           <div class="power-pill" title="Squad Power vs Stage Recommended Power">
@@ -598,8 +610,11 @@ export class UIController {
           <div class="roster-card ${def.rarity} ${isJustUpgraded ? 'just-upgraded' : ''}">
             <div class="rc-head">
               <img src="assets/sprites/${def.spriteKey}.png" alt="${def.name}" />
-              <div>
-                <div class="rc-name">${def.name} ${deployed ? '<span style="color:#52f294;font-size:10px">[IN SQUAD]</span>' : ''}</div>
+              <div style="min-width:0;flex:1">
+                <div class="rc-name" style="display:flex;align-items:center;gap:5px;flex-wrap:nowrap">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${def.name}</span>
+                  ${deployed ? '<span style="color:#52f294;font-size:10px;white-space:nowrap">[SQUAD]</span>' : ''}
+                </div>
                 <div class="rc-sub">${fac.badge} ${fac.name} • ${def.role} • <strong style="color:#ffd54f">Lv.${owned.level}</strong></div>
                 <div class="rc-stars">${'★'.repeat(owned.stars)}${'☆'.repeat(5 - owned.stars)} <span style="color:#b7a88e;font-size:10px">(${owned.shards} shards)</span></div>
               </div>
@@ -611,17 +626,22 @@ export class UIController {
               <span style="color:#ffd54f">⚡ ${stats.power}</span>
             </div>
             <div class="rc-ult"><strong>Ult — ${def.ultimate.name}:</strong> ${def.ultimate.description}</div>
-            <div style="display:flex;gap:5px;margin-top:auto;">
-              <button class="btn-primary" style="flex:1;padding:6px 6px" data-levelup="${def.id}" ${canLvl ? '' : 'disabled'}>
+            <div style="display:flex;gap:4px;margin-top:auto;align-items:center">
+              <button class="btn-primary" style="flex:1;padding:6px 6px;font-size:11px" data-levelup="${def.id}" ${canLvl ? '' : 'disabled'}>
                 Lv+1 (🪙${cost.gold}${cost.shards > 0 ? ` ✨${cost.shards}` : ''})
               </button>
-              <button class="btn-secondary" style="padding:6px 8px" data-levelup5="${def.id}" ${canLvl ? '' : 'disabled'} title="Upgrade up to 5 levels at once">
+              <button class="btn-secondary" style="padding:6px 7px;font-size:11px" data-levelup5="${def.id}" ${canLvl ? '' : 'disabled'} title="Upgrade up to 5 levels at once">
                 +5
               </button>
               ${
+                owned.level > 1
+                  ? `<button class="btn-secondary" style="padding:6px 7px;font-size:11px;color:#ffb1aa" data-reset-hero="${def.id}" title="Reset to Lv.1 (100% Gold & Shards refund)">↺</button>`
+                  : ''
+              }
+              ${
                 owned.stars < 5
-                  ? `<button class="btn-secondary" style="padding:6px 8px" data-ascend="${def.id}" ${canAscend ? '' : 'disabled'}>★+1 (${owned.shards}/${starCost})</button>`
-                  : `<span style="font-size:10px;color:#ffd54f;align-self:center;font-weight:800">MAX ★</span>`
+                  ? `<button class="btn-secondary" style="padding:6px 7px;font-size:11px" data-ascend="${def.id}" ${canAscend ? '' : 'disabled'}>★+1</button>`
+                  : `<span style="font-size:10px;color:#ffd54f;font-weight:800;white-space:nowrap">MAX ★</span>`
               }
             </div>
           </div>
@@ -675,7 +695,40 @@ export class UIController {
       })
       .join('');
 
-    const rosterHtml = Object.values(this.save.roster)
+    const formFactionOptions: Array<{ key: 'all' | FactionId; label: string }> = [
+      { key: 'all', label: 'All' },
+      { key: 'nusantara', label: '🐉' },
+      { key: 'rome', label: '🏛️' },
+      { key: 'greece', label: '🛡️' },
+      { key: 'persia', label: '🌙' },
+      { key: 'egypt', label: '☀️' },
+      { key: 'universal', label: '✨' },
+    ];
+    const formRoleOptions: Array<{ key: 'all' | HeroRole; label: string }> = [
+      { key: 'all', label: 'All' },
+      { key: 'Tank', label: 'Tank' },
+      { key: 'Warrior', label: 'Warrior' },
+      { key: 'Ranger', label: 'Ranger' },
+      { key: 'Mage', label: 'Mage' },
+      { key: 'Support', label: 'Support' },
+      { key: 'Assassin', label: 'Assassin' },
+    ];
+
+    const filteredRoster = Object.values(this.save.roster)
+      .filter((owned) => {
+        const def = HERO_MAP[owned.heroId];
+        if (!def) return false;
+        if (this.formFilterFaction !== 'all' && def.faction !== this.formFilterFaction) return false;
+        if (this.formFilterRole !== 'all' && def.role !== this.formFilterRole) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const ha = HERO_MAP[a.heroId];
+        const hb = HERO_MAP[b.heroId];
+        return (hb ? getHeroStats(hb, b).power : 0) - (ha ? getHeroStats(ha, a).power : 0);
+      });
+
+    const rosterHtml = filteredRoster
       .map((owned) => {
         const def = HERO_MAP[owned.heroId];
         if (!def) return '';
@@ -707,9 +760,9 @@ export class UIController {
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="modal-header">
-            <h2>📐 5v5 Squad Formation — <span style="font-size:14px;color:#8bf5b5">${syn.label}</span></h2>
+            <h2>📐 5v5 Squad Formation — <span style="font-size:13px;color:#8bf5b5">${syn.label}</span></h2>
             <div style="display:flex;gap:8px;align-items:center">
-              <button class="btn-primary" data-action="auto-best-squad">⚡ Auto-Best Squad</button>
+              <button class="btn-primary" data-action="auto-best-squad">⚡ Auto-Best</button>
               <button class="modal-close" data-action="close-modal">✕ Done</button>
             </div>
           </div>
@@ -719,10 +772,31 @@ export class UIController {
             </div>
             <div class="formation-layout">
               <div>
-                <div style="font-size:12px;color:#b7a88e;margin-bottom:8px">1. Pick a slot below, then click a hero on the right:</div>
+                <div style="font-size:12px;color:#b7a88e;margin-bottom:8px">1. Pick a slot below:</div>
                 <div class="slot-list">${slotsHtml}</div>
               </div>
-              <div class="grid-cards">${rosterHtml}</div>
+              <div>
+                <div style="font-size:12px;color:#b7a88e;margin-bottom:6px">2. Filter & tap a hero to assign to Slot ${this.selectedFormationSlot + 1}:</div>
+                <div class="filter-toolbar" style="margin-bottom:8px;padding:6px 8px">
+                  <div class="filter-group">
+                    ${formFactionOptions
+                      .map(
+                        (o) =>
+                          `<button class="pill-btn ${this.formFilterFaction === o.key ? 'active' : ''}" data-form-faction="${o.key}">${o.label}</button>`
+                      )
+                      .join('')}
+                  </div>
+                  <div class="filter-group">
+                    ${formRoleOptions
+                      .map(
+                        (o) =>
+                          `<button class="pill-btn ${this.formFilterRole === o.key ? 'active' : ''}" data-form-role="${o.key}">${o.label}</button>`
+                      )
+                      .join('')}
+                  </div>
+                </div>
+                <div class="grid-cards">${rosterHtml || '<div style="padding:18px;color:#b7a88e">No heroes match filter.</div>'}</div>
+              </div>
             </div>
           </div>
         </div>
@@ -1074,6 +1148,38 @@ export class UIController {
               : `⬆ ${def?.name} +${gained} Lv!`;
           this.showToast(msg);
         }
+      });
+    });
+
+    // Hero level reset (100% Gold & Shards refund)
+    this.root.querySelectorAll('[data-reset-hero]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-reset-hero')!;
+        const def = HERO_MAP[id];
+        const refund = resetHeroLevel(this.save, id);
+        if (refund) {
+          soundEngine.play('gold_pickup');
+          haptics.medium();
+          this.showToast(
+            `↺ Reset ${def?.name || 'Hero'} to Lv.1! Refunded +${refund.gold.toLocaleString()} Gold${refund.shards ? ` & +${refund.shards} Shards` : ''}`
+          );
+        }
+      });
+    });
+
+    // Formation filters
+    this.root.querySelectorAll('[data-form-faction]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.formFilterFaction = el.getAttribute('data-form-faction') as 'all' | FactionId;
+        this.render();
+      });
+    });
+    this.root.querySelectorAll('[data-form-role]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.formFilterRole = el.getAttribute('data-form-role') as 'all' | HeroRole;
+        this.render();
       });
     });
 

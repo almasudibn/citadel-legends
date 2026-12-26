@@ -89,6 +89,9 @@ export class BattleScene extends Phaser.Scene {
   private currentStage: StageDef = getStageDef(1);
   private units: CombatUnit[] = [];
   private envGroup!: Phaser.GameObjects.Group;
+  private previewGroup!: Phaser.GameObjects.Group;
+  private fxGroup!: Phaser.GameObjects.Group;
+  private activeBanner: Phaser.GameObjects.Text | null = null;
   private battleElapsedMs = 0;
   private maxBattleTimeMs = 90000;
   private lastHudEmit = 0;
@@ -110,6 +113,8 @@ export class BattleScene extends Phaser.Scene {
 
   public create(): void {
     this.envGroup = this.add.group();
+    this.previewGroup = this.add.group();
+    this.fxGroup = this.add.group();
     this.cameras.main.setBackgroundColor('#14100d');
 
     // Expose scene hook for UI layer
@@ -150,6 +155,9 @@ export class BattleScene extends Phaser.Scene {
     if (this.swapHighlightRing) {
       this.swapHighlightRing.destroy();
       this.swapHighlightRing = null;
+    }
+    if (this.previewGroup) {
+      this.previewGroup.clear(true, true);
     }
     this.mode = 'fighting';
     this.battleElapsedMs = 0;
@@ -207,30 +215,53 @@ export class BattleScene extends Phaser.Scene {
   private setupPreBattleSwapZones(): void {
     if (this.mode !== 'preview' || !this.saveRef) return;
     const hint = this.add
-      .text(this.scale.width / 2, 130, '💡 Tap 2 heroes on the arena to swap Front / Back positions', {
+      .text(this.scale.width / 2, 128, '💡 Tap 2 heroes to swap positions • Tap any enemy to inspect', {
         fontFamily: 'system-ui, sans-serif',
-        fontSize: '13px',
+        fontSize: '12px',
         fontStyle: 'bold',
         color: '#f5d27a',
-        backgroundColor: '#14100dcc',
+        backgroundColor: '#14100ddd',
         padding: { x: 12, y: 4 },
       })
       .setOrigin(0.5)
       .setDepth(50);
-    this.envGroup.add(hint);
+    this.previewGroup.add(hint);
 
     PLAYER_SLOTS.forEach((pos, slotIdx) => {
       const zone = this.add
         .zone(pos.x, pos.y, 112, 112)
         .setInteractive({ useHandCursor: true })
         .setDepth(400);
-      this.envGroup.add(zone);
+      this.previewGroup.add(zone);
 
       zone.on('pointerdown', () => {
         if (this.mode !== 'preview' || !this.saveRef) return;
         this.handleArenaSlotTap(slotIdx);
       });
     });
+
+    // Enemy inspect zones in preview mode
+    this.units
+      .filter((u) => u.team === 'enemy')
+      .forEach((enemy) => {
+        const ez = this.add
+          .zone(enemy.x, enemy.y, enemy.isBoss ? 132 : 104, enemy.isBoss ? 132 : 104)
+          .setInteractive({ useHandCursor: true })
+          .setDepth(400);
+        this.previewGroup.add(ez);
+        ez.on('pointerdown', () => {
+          if (this.mode !== 'preview') return;
+          soundEngine.play('select');
+          haptics.light();
+          const facName = FACTION_INFO[enemy.faction]?.name || 'Neutral';
+          const ultStr = enemy.ultimate ? ` • Ult: ${enemy.ultimate.name}` : '';
+          window.dispatchEvent(
+            new CustomEvent('citadel:enemy-inspect', {
+              detail: `${enemy.isBoss ? '👑 ' : ''}${enemy.name} (${facName} ${enemy.role}) — ❤️${enemy.maxHp.toLocaleString()} ⚔️${enemy.atk} 🛡️${enemy.defense}${ultStr}`,
+            })
+          );
+        });
+      });
   }
 
   private handleArenaSlotTap(slotIdx: number): void {
@@ -378,8 +409,16 @@ export class BattleScene extends Phaser.Scene {
 
   private clearArena(): void {
     this.tweens.killAll();
-    if (this.envGroup) {
-      this.envGroup.clear(true, true);
+    if (this.envGroup) this.envGroup.clear(true, true);
+    if (this.previewGroup) this.previewGroup.clear(true, true);
+    if (this.fxGroup) this.fxGroup.clear(true, true);
+    if (this.activeBanner) {
+      this.activeBanner.destroy();
+      this.activeBanner = null;
+    }
+    if (this.swapHighlightRing) {
+      this.swapHighlightRing.destroy();
+      this.swapHighlightRing = null;
     }
     this.ambientMotes = [];
     for (const u of this.units) {
@@ -420,11 +459,11 @@ export class BattleScene extends Phaser.Scene {
     if (this.mode === 'preview') {
       for (const pos of PLAYER_SLOTS) {
         const ring = this.add.ellipse(pos.x, pos.y + 42, 74, 24, 0x38c775, 0.16).setStrokeStyle(2, 0x62e897, 0.45).setDepth(4);
-        this.envGroup.add(ring);
+        this.previewGroup.add(ring);
       }
       for (const pos of ENEMY_SLOTS) {
         const ring = this.add.ellipse(pos.x, pos.y + 42, 74, 24, 0xe05347, 0.14).setStrokeStyle(2, 0xf07167, 0.35).setDepth(4);
-        this.envGroup.add(ring);
+        this.previewGroup.add(ring);
       }
     }
 
@@ -461,11 +500,11 @@ export class BattleScene extends Phaser.Scene {
     const biomeProps = biomePropMap[stage.tileKey] || stage.propKeys;
 
     const propCoords = [
-      { x: 300, y: 152, s: 0.5 },
-      { x: 640, y: 146, s: 0.48 },
-      { x: 980, y: 152, s: 0.5 },
-      { x: 500, y: 558, s: 0.44 },
-      { x: 780, y: 558, s: 0.44 },
+      { x: 300, y: 174, s: 0.46 },
+      { x: 640, y: 172, s: 0.44 },
+      { x: 980, y: 174, s: 0.46 },
+      { x: 500, y: 526, s: 0.42 },
+      { x: 780, y: 526, s: 0.42 },
     ];
     propCoords.forEach((pt, idx) => {
       const pk = biomeProps[idx % biomeProps.length];
@@ -798,9 +837,9 @@ export class BattleScene extends Phaser.Scene {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy);
-        const minDist = a.isBoss || b.isBoss ? 62 : 44;
+        const minDist = a.isBoss || b.isBoss ? 76 : 56;
         if (dist > 0.1 && dist < minDist) {
-          const push = (minDist - dist) * 0.08;
+          const push = (minDist - dist) * 0.16;
           const nx = dx / dist;
           const ny = dy / dist;
           a.x = Phaser.Math.Clamp(a.x - nx * push, 150, 1130);
@@ -870,6 +909,7 @@ export class BattleScene extends Phaser.Scene {
 
     const buffMult = attacker.atkBuffMs > 0 ? 1.3 : 1.0;
     const facMult = getFactionAdvantage(attacker.faction, target.faction);
+    const isAdvantage = facMult > 1.05;
     const isCrit = Math.random() < attacker.critChance;
     const rawDmg = attacker.atk * buffMult * facMult * (isCrit ? 1.6 : 1.0) * (0.94 + Math.random() * 0.12);
 
@@ -877,13 +917,13 @@ export class BattleScene extends Phaser.Scene {
       soundEngine.play(attacker.projectileVfx === 'fx_arrow' || attacker.projectileVfx === 'fx_javelin' ? 'arrow_shot' : 'lightning');
       this.fireProjectile(attacker, target, attacker.projectileVfx, () => {
         if (target.alive && this.mode === 'fighting') {
-          this.applyDamage(attacker, target, rawDmg, isCrit, false);
+          this.applyDamage(attacker, target, rawDmg, isCrit, false, isAdvantage);
           this.spawnVfx(target.x, target.y, attacker.hitVfx, 0.72);
         }
       });
     } else {
       soundEngine.play('sword_clash');
-      this.applyDamage(attacker, target, rawDmg, isCrit, false);
+      this.applyDamage(attacker, target, rawDmg, isCrit, false, isAdvantage);
       this.spawnVfx(target.x, target.y, attacker.hitVfx, 0.72);
     }
   }
@@ -1006,7 +1046,8 @@ export class BattleScene extends Phaser.Scene {
     target: CombatUnit,
     rawDmg: number,
     isCrit: boolean,
-    isPoison: boolean
+    isPoison: boolean,
+    isAdvantage = false
   ): void {
     if (!target.alive) return;
     const tankReduction = target.role === 'Tank' && !isPoison ? 0.88 : 1.0;
@@ -1022,10 +1063,11 @@ export class BattleScene extends Phaser.Scene {
     }
 
     // Absorb damage with Tank Shield first!
+    let shieldAbsorbed = 0;
     if (target.shield > 0) {
-      const absorbed = Math.min(target.shield, dmg);
-      target.shield -= absorbed;
-      dmg -= absorbed;
+      shieldAbsorbed = Math.min(target.shield, dmg);
+      target.shield -= shieldAbsorbed;
+      dmg -= shieldAbsorbed;
     }
 
     target.hp = Math.max(0, target.hp - dmg);
@@ -1034,7 +1076,7 @@ export class BattleScene extends Phaser.Scene {
     this.addEnergy(target, 10);
 
     // Hit flash & subtle recoil knockback on Crits
-    target.sprite.setTint(isPoison ? 0x66ff66 : 0xff7777);
+    target.sprite.setTint(isPoison ? 0x66ff66 : shieldAbsorbed > 0 && dmg === 0 ? 0x81ecec : 0xff7777);
     this.time.delayedCall(90, () => {
       if (target.alive) {
         if (this.isBossRaid && this.raidEnraged && target.team === 'enemy') {
@@ -1055,14 +1097,27 @@ export class BattleScene extends Phaser.Scene {
       });
     }
 
-    // Floating damage number
-    this.spawnFloatingText(
-      target.x + (Math.random() * 24 - 12),
-      target.y - 42,
-      isCrit ? `${dmg}!` : `${dmg}`,
-      isPoison ? '#69f0ae' : isCrit ? '#ffd54f' : '#ffffff',
-      isCrit ? 20 : 15
-    );
+    // Floating damage number (with Shield absorb & Faction Advantage markers!)
+    if (shieldAbsorbed > 0 && dmg === 0) {
+      this.spawnFloatingText(
+        target.x + (Math.random() * 18 - 9),
+        target.y - 44,
+        `🛡️ -${shieldAbsorbed}`,
+        '#81ecec',
+        14
+      );
+    } else {
+      const totalShown = dmg + shieldAbsorbed;
+      const label = `${isAdvantage ? '▲ ' : ''}${totalShown}${isCrit ? '!' : ''}`;
+      const color = isPoison ? '#69f0ae' : isAdvantage ? '#ffa94d' : isCrit ? '#ffd54f' : '#ffffff';
+      this.spawnFloatingText(
+        target.x + (Math.random() * 24 - 12),
+        target.y - 42,
+        label,
+        color,
+        isCrit ? 20 : 15
+      );
+    }
 
     if (target.hp <= 0) {
       this.killUnit(target);
@@ -1119,6 +1174,7 @@ export class BattleScene extends Phaser.Scene {
       return;
     }
     const proj = this.add.sprite(from.x, from.y - 8, fxKey, 0).setScale(0.45).setDepth(600);
+    this.fxGroup.add(proj);
     if (this.anims.exists(`${fxKey}_play`)) {
       proj.play(`${fxKey}_play`);
     }
@@ -1141,6 +1197,7 @@ export class BattleScene extends Phaser.Scene {
   private spawnVfx(x: number, y: number, fxKey: string, scale = 0.85): void {
     if (!this.textures.exists(fxKey)) return;
     const sp = this.add.sprite(x, y - 6, fxKey, 0).setScale(scale).setDepth(700);
+    this.fxGroup.add(sp);
     if (this.anims.exists(`${fxKey}_play`)) {
       sp.play(`${fxKey}_play`);
       sp.once('animationcomplete', () => sp.destroy());
@@ -1167,6 +1224,7 @@ export class BattleScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setDepth(800);
+    this.fxGroup.add(t);
     this.tweens.add({
       targets: t,
       y: y - 36,
@@ -1178,11 +1236,16 @@ export class BattleScene extends Phaser.Scene {
   }
 
   private showBanner(text: string, color: string): void {
+    // Replace any existing banner so callouts NEVER stack into unreadable overlapping text!
+    if (this.activeBanner) {
+      this.activeBanner.destroy();
+      this.activeBanner = null;
+    }
     const { width } = this.scale;
     const banner = this.add
-      .text(width / 2, 134, text, {
+      .text(width / 2, 160, text, {
         fontFamily: 'Georgia, serif',
-        fontSize: '26px',
+        fontSize: '23px',
         fontStyle: 'bold',
         color,
         stroke: '#140e09',
@@ -1190,21 +1253,26 @@ export class BattleScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setDepth(900)
-      .setScale(0.75);
+      .setScale(0.78);
+    this.activeBanner = banner;
+    this.fxGroup.add(banner);
 
     this.tweens.add({
       targets: banner,
-      scale: 1.05,
-      duration: 180,
+      scale: 1.03,
+      duration: 160,
       ease: 'Back.Out',
       onComplete: () => {
         this.tweens.add({
           targets: banner,
           alpha: 0,
-          y: 112,
-          delay: 680,
-          duration: 320,
-          onComplete: () => banner.destroy(),
+          y: 140,
+          delay: 620,
+          duration: 280,
+          onComplete: () => {
+            if (this.activeBanner === banner) this.activeBanner = null;
+            banner.destroy();
+          },
         });
       },
     });
@@ -1216,11 +1284,16 @@ export class BattleScene extends Phaser.Scene {
     soundEngine.play(victory ? 'victory' : 'defeat');
     if (victory) haptics.success();
 
-    // Winners play Row 2 Victory animation!
+    // Winners play Row 2 Victory animation + golden celebration VFX!
     const winTeam = victory ? 'player' : 'enemy';
     for (const u of this.units) {
-      if (u.alive && u.team === winTeam && this.anims.exists(`${u.spriteKey}_victory`)) {
-        u.sprite.play(`${u.spriteKey}_victory`);
+      if (u.alive && u.team === winTeam) {
+        if (this.anims.exists(`${u.spriteKey}_victory`)) {
+          u.sprite.play(`${u.spriteKey}_victory`);
+        }
+        if (victory) {
+          this.spawnVfx(u.x, u.y - 10, 'fx_level_up', 0.85);
+        }
       }
     }
 
