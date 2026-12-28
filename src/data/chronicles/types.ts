@@ -40,6 +40,22 @@ export interface ChronicleWatchtower {
   startAngle?: number;
 }
 
+export interface ChronicleSpawner {
+  id: string;
+  x: number;
+  y: number;
+  hp: number;
+  enemyId: string;
+  level: number;
+  intervalMs: number;
+}
+
+export interface ChronicleSunPillar {
+  x: number;
+  y: number;
+  radius: number;
+}
+
 export interface ChronicleTablet {
   id: string;
   x: number;
@@ -142,6 +158,10 @@ export interface ChronicleChapterDef {
   sandstormPushX?: number; // Persia: Sandstorm wind push px/s
   campfires?: ChronicleCampfire[];
   watchtowers?: ChronicleWatchtower[];
+  curseDrainPct?: number; // Egypt: % MaxHP drained every 1.2s outside Sun Pillars
+  sunPillars?: ChronicleSunPillar[];
+  spawners?: ChronicleSpawner[]; // Egypt: Undead tombstone spawners
+  artilleryIntervalMs?: number; // Rome: Incoming telegraph artillery strike interval
   objectiveText: string;
   introDialogue: DialogueLine[];
   outroDialogue: DialogueLine[];

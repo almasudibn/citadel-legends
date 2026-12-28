@@ -101,6 +101,27 @@ interface FieldWatchtower {
   coneGfx: Phaser.GameObjects.Graphics;
 }
 
+interface FieldSunPillar {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+interface FieldSpawner {
+  id: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  enemyId: string;
+  level: number;
+  intervalMs: number;
+  timerMs: number;
+  alive: boolean;
+  container: Phaser.GameObjects.Container;
+  hpFill: Phaser.GameObjects.Rectangle;
+}
+
 interface FieldBarrel {
   id: string;
   startX: number;
@@ -214,9 +235,13 @@ export class ChroniclesScene extends Phaser.Scene {
   private allies: FieldAlly[] = [];
   private campfires: FieldCampfire[] = [];
   private watchtowers: FieldWatchtower[] = [];
+  private sunPillars: FieldSunPillar[] = [];
+  private spawners: FieldSpawner[] = [];
   private sequenceProgress: string[] = [];
   private frostLevel = 0; // 0..100
   private frostTickMs = 0;
+  private curseTickMs = 0;
+  private artilleryTimerMs = 0;
 
   private worldGroup!: Phaser.GameObjects.Group;
   private fxGroup!: Phaser.GameObjects.Group;
@@ -278,6 +303,8 @@ export class ChroniclesScene extends Phaser.Scene {
     this.poisonTickMs = 0;
     this.frostLevel = 0;
     this.frostTickMs = 0;
+    this.curseTickMs = 0;
+    this.artilleryTimerMs = 2400;
     this.chestsLooted = 0;
     this.tabletsRead = 0;
     this.bonusGold = 0;
@@ -498,6 +525,8 @@ export class ChroniclesScene extends Phaser.Scene {
     this.allies = [];
     this.campfires = [];
     this.watchtowers = [];
+    this.sunPillars = [];
+    this.spawners = [];
   }
 
   private buildWorld(save: SaveState, ch: ChronicleChapterDef): void {
@@ -702,6 +731,40 @@ export class ChroniclesScene extends Phaser.Scene {
         container: cont,
         hpFill: fill,
         coneGfx,
+      });
+    }
+
+    // Egypt Sun Pillars (Safe zones from Tomb Curse)
+    for (const sp of ch.sunPillars || []) {
+      const glow = this.add
+        .circle(sp.x, sp.y, sp.radius, 0xffd54f, 0.16)
+        .setStrokeStyle(2, 0xffeaa7, 0.72)
+        .setDepth(4);
+      const sunIcon = this.add.text(sp.x, sp.y, '☀️', { fontSize: '26px' }).setOrigin(0.5).setDepth(11);
+      this.worldGroup.add(glow);
+      this.worldGroup.add(sunIcon);
+      this.sunPillars.push({ ...sp });
+    }
+
+    // Egypt Undead Tombstone Spawners
+    for (const spw of ch.spawners || []) {
+      const cont = this.add.container(spw.x, spw.y).setDepth(25);
+      const ring = this.add.circle(0, 0, 32, 0x2ecc71, 0.2).setStrokeStyle(2, 0x52f294, 0.8);
+      const img = this.add.image(0, 0, 'tombstone').setScale(0.46).setTint(0x69f0ae);
+      const bg = this.add.rectangle(0, -42, 54, 7, 0x100d0a, 0.9);
+      const fill = this.add.rectangle(-26, -42, 52, 5, 0x52f294).setOrigin(0, 0.5);
+      const lbl = this.add
+        .text(0, -54, '⚰️ SPAWNER', { fontSize: '10px', fontStyle: 'bold', color: '#8bf5b5', stroke: '#000', strokeThickness: 3 })
+        .setOrigin(0.5);
+      cont.add([ring, img, bg, fill, lbl]);
+      this.worldGroup.add(cont);
+      this.spawners.push({
+        ...spw,
+        maxHp: spw.hp,
+        timerMs: 2800,
+        alive: true,
+        container: cont,
+        hpFill: fill,
       });
     }
 
@@ -1139,12 +1202,15 @@ export class ChroniclesScene extends Phaser.Scene {
 
       wt.coneGfx.clear();
       const coneSpread = 0.38;
-      wt.coneGfx.fillStyle(wt.alarmCdMs > 3000 ? 0xff4757 : 0xffd54f, wt.alarmCdMs > 3000 ? 0.34 : 0.18);
+      const isAlert = wt.alarmCdMs > 3000;
+      wt.coneGfx.fillStyle(isAlert ? 0xff2e43 : 0xff5e57, isAlert ? 0.38 : 0.25);
+      wt.coneGfx.lineStyle(2, isAlert ? 0xff9c94 : 0xffd54f, 0.85);
       wt.coneGfx.beginPath();
       wt.coneGfx.moveTo(wt.x, wt.y);
       wt.coneGfx.arc(wt.x, wt.y, wt.visionRange, wt.angle - coneSpread, wt.angle + coneSpread, false);
       wt.coneGfx.closePath();
       wt.coneGfx.fillPath();
+      wt.coneGfx.strokePath();
 
       // Detect leader inside vision cone (dashing passes unseen!)
       if (wt.alarmCdMs <= 0 && leader.invulnMs <= 0) {
@@ -1161,6 +1227,51 @@ export class ChroniclesScene extends Phaser.Scene {
             this.spawnDynamicEnemy('enemy_assassin', (this.chapter.chapterNum || 1) + 1, wt.x + 65, wt.y + 40);
           }
         }
+      }
+    }
+
+    // 6d. Egypt Tomb Curse Drain & Sun Pillar Recovery
+    if (this.chapter.curseDrainPct && this.chapter.curseDrainPct > 0) {
+      const inSun = this.sunPillars.some(
+        (sp) => Phaser.Math.Distance.Between(leader.x, leader.y, sp.x, sp.y) <= sp.radius
+      );
+      if (inSun) {
+        if (leader.hp < leader.maxHp) {
+          leader.hp = Math.min(leader.maxHp, leader.hp + leader.maxHp * 0.035 * (dt / 1000));
+          this.updatePartyBar(leader);
+        }
+      } else {
+        this.curseTickMs += dt;
+        if (this.curseTickMs >= 1350) {
+          this.curseTickMs = 0;
+          this.damagePartyMember(leader, Math.round(leader.maxHp * this.chapter.curseDrainPct), true);
+        }
+      }
+    }
+
+    // 6e. Egypt Undead Tombstone Spawners
+    const aliveEnemyCount = this.enemies.filter((e) => e.alive).length;
+    for (const spw of this.spawners) {
+      if (!spw.alive) continue;
+      spw.timerMs -= dt;
+      if (spw.timerMs <= 0) {
+        spw.timerMs = spw.intervalMs;
+        if (aliveEnemyCount < 11) {
+          this.spawnVfx(spw.x, spw.y, 'fx_necro_raise', 0.85);
+          this.spawnDynamicEnemy(spw.enemyId, spw.level, spw.x + (Math.random() * 60 - 30), spw.y + 38);
+        }
+      }
+    }
+
+    // 6f. Rome Incoming Artillery Telegraphs
+    if (this.chapter.artilleryIntervalMs && this.chapter.artilleryIntervalMs > 0) {
+      this.artilleryTimerMs -= dt;
+      if (this.artilleryTimerMs <= 0) {
+        this.artilleryTimerMs = this.chapter.artilleryIntervalMs;
+        this.launchArtilleryStrike(
+          Phaser.Math.Clamp(leader.x + (Math.random() * 90 - 45), 100, this.chapter.mapWidth - 100),
+          Phaser.Math.Clamp(leader.y + (Math.random() * 90 - 45), 100, this.chapter.mapHeight - 100)
+        );
       }
     }
 
@@ -1296,6 +1407,26 @@ export class ChroniclesScene extends Phaser.Scene {
           soundEngine.play('catapult_explosion');
           this.spawnVfx(wt.x, wt.y, 'fx_explosion', 1.0);
           this.spawnFloatingText(wt.x, wt.y - 52, '💥 TOWER DESTROYED!', '#52f294', 16);
+        }
+        return;
+      }
+    }
+
+    for (const spw of this.spawners) {
+      if (spw.alive && Phaser.Math.Distance.Between(hero.x, hero.y, spw.x, spw.y) <= hero.range + 34) {
+        hero.sprite.setFlipX(spw.x < hero.x);
+        hero.energy = Math.min(100, hero.energy + 18);
+        spw.hp = Math.max(0, spw.hp - hero.atk);
+        spw.hpFill.width = Math.max(0, 52 * (spw.hp / spw.maxHp));
+        soundEngine.play('sword_clash');
+        this.spawnVfx(spw.x, spw.y, hero.hitVfx, 0.8);
+        this.spawnFloatingText(spw.x, spw.y - 44, `${hero.atk}`, '#8bf5b5', 15);
+        if (spw.hp <= 0) {
+          spw.alive = false;
+          spw.container.destroy();
+          soundEngine.play('catapult_explosion');
+          this.spawnVfx(spw.x, spw.y, 'fx_explosion', 1.0);
+          this.spawnFloatingText(spw.x, spw.y - 54, '💥 SPAWNER DESTROYED!', '#52f294', 16);
         }
         return;
       }
@@ -1476,6 +1607,36 @@ export class ChroniclesScene extends Phaser.Scene {
     return best;
   }
 
+  private launchArtilleryStrike(tx: number, ty: number): void {
+    const ring = this.add
+      .circle(tx, ty, 64, 0xff4757, 0.16)
+      .setStrokeStyle(3, 0xff5e57, 0.92)
+      .setDepth(15);
+    const warn = this.add.text(tx, ty, '☄️', { fontSize: '20px' }).setOrigin(0.5).setDepth(16);
+    this.fxGroup.add(ring);
+    this.fxGroup.add(warn);
+    this.tweens.add({
+      targets: ring,
+      scaleX: 1.08,
+      scaleY: 1.08,
+      alpha: 0.45,
+      duration: 1200,
+      onComplete: () => {
+        ring.destroy();
+        warn.destroy();
+        if (!this.active || this.ended) return;
+        soundEngine.play('catapult_explosion');
+        this.cameras.main.shake(140, 0.004);
+        this.spawnVfx(tx, ty, 'fx_explosion', 1.05);
+        for (const m of this.party) {
+          if (m.alive && Phaser.Math.Distance.Between(m.x, m.y, tx, ty) <= 68) {
+            this.damagePartyMember(m, Math.round(m.maxHp * 0.16), false);
+          }
+        }
+      },
+    });
+  }
+
   private spawnVfx(x: number, y: number, fxKey: string, scale = 0.8): void {
     if (!this.textures.exists(fxKey)) return;
     const sp = this.add.sprite(x, y, fxKey, 0).setScale(scale).setDepth(700);
@@ -1553,6 +1714,9 @@ export class ChroniclesScene extends Phaser.Scene {
           frostLevel: Math.round(this.frostLevel),
           hasSandstorm: Boolean(ch && ch.sandstormPushX),
           activeTowers: this.watchtowers.filter((w) => w.alive).length,
+          hasCurse: Boolean(ch && ch.curseDrainPct),
+          activeSpawners: this.spawners.filter((s) => s.alive).length,
+          hasArtillery: Boolean(ch && ch.artilleryIntervalMs),
           activeHeroIdx: this.activeHeroIdx,
           party: this.party.map((m) => ({
             idx: m.idx,

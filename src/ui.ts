@@ -1,7 +1,10 @@
 import { soundEngine } from './audio';
+import { ACT6_CHAPTERS } from './data/chronicles/act6';
+import { EGYPT_CHAPTERS } from './data/chronicles/egypt';
 import { GREECE_CHAPTERS } from './data/chronicles/greece';
 import { NUSANTARA_CHAPTERS } from './data/chronicles/nusantara';
 import { PERSIA_CHAPTERS } from './data/chronicles/persia';
+import { ROME_CHAPTERS } from './data/chronicles/rome';
 import type { ChronicleChapterDef, ChronicleRunResult, DialogueLine } from './data/chronicles/types';
 import {
   FACTION_INFO,
@@ -80,7 +83,7 @@ export class UIController {
 
   // Chronicles Mode state
   private inChronicles = false;
-  private selectedChronSaga: 'nusantara' | 'greece' | 'persia' = 'nusantara';
+  private selectedChronSaga: 'nusantara' | 'greece' | 'persia' | 'egypt' | 'rome' | 'universal' = 'nusantara';
   private chronHud: {
     chapterNum: number;
     title: string;
@@ -90,6 +93,9 @@ export class UIController {
     frostLevel?: number;
     hasSandstorm?: boolean;
     activeTowers?: number;
+    hasCurse?: boolean;
+    activeSpawners?: number;
+    hasArtillery?: boolean;
     activeHeroIdx: number;
     party: Array<{ idx: number; name: string; spriteKey: string; hp: number; maxHp: number; energy: number; alive: boolean }>;
   } | null = null;
@@ -574,25 +580,42 @@ export class UIController {
     const activeHero = hud?.party[hud.activeHeroIdx];
     const ultReady = Boolean(activeHero && activeHero.alive && activeHero.energy >= 100);
 
-    const hazardBadge = hud?.hasFrost
-      ? `<span id="chron-hazard-pill" class="res-pill" style="border-color:${(hud.frostLevel || 0) >= 60 ? '#ff6b6b' : '#81ecec'};color:${(hud.frostLevel || 0) >= 60 ? '#ff9c94' : '#81ecec'}">❄️ Frost ${hud.frostLevel || 0}%</span>`
-      : hud?.hasSandstorm
-        ? `<span id="chron-hazard-pill" class="res-pill" style="border-color:#ffd54f;color:#ffd54f">🌪️ Sandstorm${hud.activeTowers ? ` • 👁️ ${hud.activeTowers}` : ''}</span>`
-        : '';
+    const hazardPills: string[] = [];
+    if (hud?.hasFrost) {
+      const fl = hud.frostLevel || 0;
+      hazardPills.push(
+        `<span id="chron-frost-pill" class="res-pill" style="border-color:${fl >= 60 ? '#ff6b6b' : '#81ecec'};color:${fl >= 60 ? '#ff9c94' : '#81ecec'}">❄️ Frost ${fl}%</span>`
+      );
+    }
+    if (hud?.hasSandstorm) {
+      hazardPills.push(
+        `<span id="chron-sand-pill" class="res-pill" style="border-color:#ffd54f;color:#ffd54f">🌪️ Sand${hud.activeTowers ? ` • 👁️ ${hud.activeTowers}` : ''}</span>`
+      );
+    }
+    if (hud?.hasCurse) {
+      hazardPills.push(
+        `<span id="chron-curse-pill" class="res-pill" style="border-color:#b565e8;color:#e0aaff">☠️ Curse${hud.activeSpawners ? ` • ⚰️ ${hud.activeSpawners}` : ''}</span>`
+      );
+    }
+    if (hud?.hasArtillery) {
+      hazardPills.push(
+        `<span class="res-pill" style="border-color:#ff6b6b;color:#ff9c94">☄️ Artillery</span>`
+      );
+    }
 
     const topBar = `
       <div class="top-bar">
         <div class="top-group">
           <div class="brand-pill" style="border-color:#52f294;color:#8bf5b5">🧭 CHRONICLES • Ch.${ch?.chapterNum || 1}</div>
-          <div style="font-size:12px;font-weight:700;color:#f5d27a">${ch?.title || ''}</div>
-          <div style="font-size:11px;color:#d5c5a8;max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${hud?.objective || ch?.objectiveText || ''}</div>
+          <div style="font-size:13px;font-weight:800;color:#f5d27a">${ch?.title || ''}</div>
         </div>
         <div class="top-group">
-          ${hazardBadge}
+          ${hazardPills.join('')}
           ${hud?.hasPuzzle ? `<button class="icon-btn" data-action="chron-reset-puzzle">↺ Reset Puzzle</button>` : ''}
           <button class="icon-btn" style="border-color:#e05347;color:#ff9c94" data-action="chron-exit">✕ Exit</button>
         </div>
       </div>
+      <div class="chron-obj-bar">🎯 ${hud?.objective || ch?.objectiveText || ''}</div>
     `;
 
     const partyHtml = hud
@@ -665,14 +688,20 @@ export class UIController {
     if (ultBtn && activeHero) {
       ultBtn.classList.toggle('ult-ready', activeHero.alive && activeHero.energy >= 100);
     }
-    const hazEl = this.root.querySelector('#chron-hazard-pill') as HTMLElement | null;
-    if (hazEl && hud.hasFrost) {
+    const frostEl = this.root.querySelector('#chron-frost-pill') as HTMLElement | null;
+    if (frostEl && hud.hasFrost) {
       const fl = hud.frostLevel || 0;
-      hazEl.textContent = `❄️ Frost ${fl}%`;
-      hazEl.style.color = fl >= 60 ? '#ff9c94' : '#81ecec';
-      hazEl.style.borderColor = fl >= 60 ? '#ff6b6b' : '#81ecec';
-    } else if (hazEl && hud.hasSandstorm) {
-      hazEl.textContent = `🌪️ Sandstorm${hud.activeTowers ? ` • 👁️ ${hud.activeTowers}` : ''}`;
+      frostEl.textContent = `❄️ Frost ${fl}%`;
+      frostEl.style.color = fl >= 60 ? '#ff9c94' : '#81ecec';
+      frostEl.style.borderColor = fl >= 60 ? '#ff6b6b' : '#81ecec';
+    }
+    const sandEl = this.root.querySelector('#chron-sand-pill') as HTMLElement | null;
+    if (sandEl && hud.hasSandstorm) {
+      sandEl.textContent = `🌪️ Sand${hud.activeTowers ? ` • 👁️ ${hud.activeTowers}` : ''}`;
+    }
+    const curseEl = this.root.querySelector('#chron-curse-pill') as HTMLElement | null;
+    if (curseEl && hud.hasCurse) {
+      curseEl.textContent = `☠️ Curse${hud.activeSpawners ? ` • ⚰️ ${hud.activeSpawners}` : ''}`;
     }
   }
 
@@ -797,30 +826,46 @@ export class UIController {
   }
 
   private getAllChroniclesChapters(): ChronicleChapterDef[] {
-    return [...NUSANTARA_CHAPTERS, ...GREECE_CHAPTERS, ...PERSIA_CHAPTERS];
+    return [
+      ...NUSANTARA_CHAPTERS,
+      ...GREECE_CHAPTERS,
+      ...PERSIA_CHAPTERS,
+      ...EGYPT_CHAPTERS,
+      ...ROME_CHAPTERS,
+      ...ACT6_CHAPTERS,
+    ];
   }
 
-  private getChaptersForSaga(saga: 'nusantara' | 'greece' | 'persia'): ChronicleChapterDef[] {
+  private getChaptersForSaga(
+    saga: 'nusantara' | 'greece' | 'persia' | 'egypt' | 'rome' | 'universal'
+  ): ChronicleChapterDef[] {
     if (saga === 'greece') return GREECE_CHAPTERS;
     if (saga === 'persia') return PERSIA_CHAPTERS;
+    if (saga === 'egypt') return EGYPT_CHAPTERS;
+    if (saga === 'rome') return ROME_CHAPTERS;
+    if (saga === 'universal') return ACT6_CHAPTERS;
     return NUSANTARA_CHAPTERS;
   }
 
   private renderChroniclesMapModal(): string {
-    const clearedNus = this.save.chroniclesCleared?.nusantara || 0;
-    const clearedGrk = this.save.chroniclesCleared?.greece || 0;
-    const clearedPer = this.save.chroniclesCleared?.persia || 0;
+    const c = this.save.chroniclesCleared || {};
     const activeSaga = this.selectedChronSaga;
-    const clearedActive = this.save.chroniclesCleared?.[activeSaga] || 0;
+    const clearedActive = c[activeSaga] || 0;
     const chapters = this.getChaptersForSaga(activeSaga);
 
-    const sagaDesc: Record<'nusantara' | 'greece' | 'persia', string> = {
+    const sagaDesc: Record<'nusantara' | 'greece' | 'persia' | 'egypt' | 'rome' | 'universal', string> = {
       nusantara:
-        '<strong>Saga 1 — Sumpah di Bawah Gerhana Wilwatikta (20 Chapter):</strong> Gerilya, Kabut Rimba, Rawa Racun, Sokoban Barel, Urutan Rune, & 4 Totem Boss!',
+        '<strong>Saga 1 — Sumpah di Bawah Gerhana Wilwatikta (20 Ch):</strong> Gerilya, Kabut Rimba, Rawa Racun, Sokoban Barel, Urutan Rune, & 4 Totem Boss!',
       greece:
-        '<strong>Saga 2 — Badai Beku di Puncak Olympia (20 Chapter):</strong> Frost Meter (berteduh di Api Unggun 🔥), Barel Meluncur di Lantai Es, & Dread Wyvern!',
+        '<strong>Saga 2 — Badai Beku di Puncak Olympia (20 Ch):</strong> Frost Meter (berteduh di Api Unggun 🔥), Barel Meluncur di Es, & Dread Wyvern!',
       persia:
-        '<strong>Saga 3 — Bayangan Pasir Persepolis (20 Chapter):</strong> Menara Pengintai Stealth (hindari sorot lampu / hancurkan dari belakang!), Badai Pasir, Dinding Ilusi, & Siege Warlord!',
+        '<strong>Saga 3 — Bayangan Pasir Persepolis (20 Ch):</strong> Menara Pengintai Stealth (sorot merah-emas), Badai Pasir, Dinding Ilusi, & Siege Warlord!',
+      egypt:
+        '<strong>Saga 4 — Kutukan Makam Sang Firaun (20 Ch):</strong> Kutukan Penguras HP (berlindung di Pilar Surya ☀️), Nisan Spawner Undead (⚰️), & Dark Herald!',
+      rome:
+        '<strong>Saga 5 — Gerbang Besi Kekaisaran (20 Ch):</strong> Hujan Artileri Telegraph (☄️), Pertahanan Legiun, Konvoi Onager, & Imperial Colossus!',
+      universal:
+        '<strong>ACT VI — Takhta Obsidian & The Astral Rift (10 Ch):</strong> Gabungan seluruh hazard 5 peradaban, Boss Rush, & Grand Finale Awakened Obsidian Colossus!',
     };
 
     const chapterCards = chapters
@@ -844,16 +889,17 @@ export class UIController {
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="modal-header">
-            <h2>🧭 Citadel Chronicles — 60 Playable Chapters (Lore: ${this.save.loreTabletsFound.length} • Relics: ${this.save.relicsUnlocked.length})</h2>
+            <h2>🧭 Citadel Chronicles — 110 Playable Chapters (Lore: ${this.save.loreTabletsFound.length} • Relics: ${this.save.relicsUnlocked.length}/6)</h2>
             <button class="modal-close" data-action="close-modal">✕ Close</button>
           </div>
           <div class="modal-body">
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
-              <button class="pill-btn ${activeSaga === 'nusantara' ? 'active' : ''}" data-chron-saga="nusantara">🐉 Nusantara (${clearedNus}/20)</button>
-              <button class="pill-btn ${activeSaga === 'greece' ? 'active' : ''}" data-chron-saga="greece">🛡️ Greece (${clearedGrk}/20)</button>
-              <button class="pill-btn ${activeSaga === 'persia' ? 'active' : ''}" data-chron-saga="persia">🌙 Persia (${clearedPer}/20)</button>
-              <span class="pill-btn" style="opacity:0.5;cursor:default">☀️ Egypt (Milestone 3)</span>
-              <span class="pill-btn" style="opacity:0.5;cursor:default">🏛️ Rome (Milestone 3)</span>
+              <button class="pill-btn ${activeSaga === 'nusantara' ? 'active' : ''}" data-chron-saga="nusantara">🐉 Nusantara (${c.nusantara || 0}/20)</button>
+              <button class="pill-btn ${activeSaga === 'greece' ? 'active' : ''}" data-chron-saga="greece">🛡️ Greece (${c.greece || 0}/20)</button>
+              <button class="pill-btn ${activeSaga === 'persia' ? 'active' : ''}" data-chron-saga="persia">🌙 Persia (${c.persia || 0}/20)</button>
+              <button class="pill-btn ${activeSaga === 'egypt' ? 'active' : ''}" data-chron-saga="egypt">☀️ Egypt (${c.egypt || 0}/20)</button>
+              <button class="pill-btn ${activeSaga === 'rome' ? 'active' : ''}" data-chron-saga="rome">🏛️ Rome (${c.rome || 0}/20)</button>
+              <button class="pill-btn ${activeSaga === 'universal' ? 'active' : ''}" style="border-color:#ff6b6b" data-chron-saga="universal">🔥 Act VI (${c.universal || 0}/10)</button>
             </div>
             <div style="font-size:12px;color:#d5c5a8;margin-bottom:10px">
               ${sagaDesc[activeSaga]}
@@ -1792,7 +1838,13 @@ export class UIController {
     this.root.querySelectorAll('[data-chron-saga]').forEach((el) => {
       el.addEventListener('click', () => {
         soundEngine.play('select');
-        this.selectedChronSaga = el.getAttribute('data-chron-saga') as 'nusantara' | 'greece' | 'persia';
+        this.selectedChronSaga = el.getAttribute('data-chron-saga') as
+          | 'nusantara'
+          | 'greece'
+          | 'persia'
+          | 'egypt'
+          | 'rome'
+          | 'universal';
         this.render();
       });
     });
