@@ -1,4 +1,5 @@
 import { soundEngine } from './audio';
+import { ARTIFACT_DEFS, ARTIFACT_MAP } from './data/artifacts';
 import { ACT6_CHAPTERS } from './data/chronicles/act6';
 import { EGYPT_CHAPTERS } from './data/chronicles/egypt';
 import { GREECE_CHAPTERS } from './data/chronicles/greece';
@@ -43,6 +44,7 @@ type ActiveModal =
   | 'stages'
   | 'raid'
   | 'backup'
+  | 'codex'
   | 'chronicles_map'
   | 'chronicles_result'
   | 'result';
@@ -83,6 +85,8 @@ export class UIController {
 
   // Chronicles Mode state
   private inChronicles = false;
+  private chronMapView: 'world' | 'chapters' = 'world';
+  private codexTab: 'all' | 'equipped' = 'all';
   private selectedChronSaga: 'nusantara' | 'greece' | 'persia' | 'egypt' | 'rome' | 'universal' = 'nusantara';
   private chronHud: {
     chapterNum: number;
@@ -97,6 +101,17 @@ export class UIController {
     activeSpawners?: number;
     hasArtillery?: boolean;
     activeHeroIdx: number;
+    minimap?: {
+      w: number;
+      h: number;
+      px: number;
+      py: number;
+      gx: number;
+      gy: number;
+      chests: Array<{ x: number; y: number }>;
+      bosses: Array<{ x: number; y: number }>;
+      gates: Array<{ x: number; y: number }>;
+    } | null;
     party: Array<{ idx: number; name: string; spriteKey: string; hp: number; maxHp: number; energy: number; alive: boolean }>;
   } | null = null;
   private activeDialogue: { lines: DialogueLine[]; idx: number; source: string } | null = null;
@@ -474,6 +489,10 @@ export class UIController {
             <span class="ico">🧭</span>
             <span style="color:#8bf5b5">Chronicles</span>
           </button>
+          <button class="nav-btn" data-action="open-codex" style="border-color:#d4a654">
+            <span class="ico">📖</span>
+            <span style="color:#ffe49c">Codex</span>
+          </button>
         </div>
         <div>
           <button class="fight-btn" data-action="start-battle">⚔️ FIGHT!</button>
@@ -656,13 +675,39 @@ export class UIController {
         `
         : '';
 
+    const minimapHtml = hud?.minimap
+      ? `
+        <div class="parchment-minimap" id="chron-minimap">
+          <div class="mm-tag">Ch.${hud.chapterNum}</div>
+          ${this.renderMinimapDots(hud.minimap)}
+        </div>
+      `
+      : '';
+
     const dialogueHtml = this.activeDialogue ? this.renderRpgDialogue() : '';
     const modalHtml = this.activeModal ? this.renderModal() : '';
     const toastHtml = this.toastMsg ? `<div class="toast">${this.toastMsg}</div>` : '';
 
-    this.root.innerHTML = `${topBar}${partyHtml}${controlsHtml}${dialogueHtml}${modalHtml}${toastHtml}`;
+    this.root.innerHTML = `${topBar}${partyHtml}${minimapHtml}${controlsHtml}${dialogueHtml}${modalHtml}${toastHtml}`;
     this.bindEvents();
     this.bindChroniclesJoystick();
+  }
+
+  private renderMinimapDots(mm: NonNullable<NonNullable<UIController['chronHud']>['minimap']>): string {
+    const pctX = (x: number) => Math.max(6, Math.min(88, Math.round((x / mm.w) * 86) + 4));
+    const pctY = (y: number) => Math.max(14, Math.min(88, Math.round((y / mm.h) * 76) + 12));
+    const chestDots = mm.chests
+      .map((c) => `<div class="mm-dot" style="left:${pctX(c.x)}%;top:${pctY(c.y)}%;width:6px;height:6px;background:#f59e0b;border:1px solid #3a2412"></div>`)
+      .join('');
+    const gateDots = mm.gates
+      .map((g) => `<div class="mm-dot" style="left:${pctX(g.x)}%;top:${pctY(g.y)}%;width:6px;height:12px;border-radius:2px;background:#7c2d12"></div>`)
+      .join('');
+    const bossDots = mm.bosses
+      .map((b) => `<div class="mm-dot" style="left:${pctX(b.x)}%;top:${pctY(b.y)}%;width:9px;height:9px;background:#dc2626;border:1.5px solid #fff"></div>`)
+      .join('');
+    const goalDot = `<div class="mm-dot" style="left:${pctX(mm.gx)}%;top:${pctY(mm.gy)}%;width:9px;height:9px;background:#0ea5e9;border:1.5px solid #fff"></div>`;
+    const playerDot = `<div class="mm-dot" style="left:${pctX(mm.px)}%;top:${pctY(mm.py)}%;width:9px;height:9px;background:#16a34a;border:2px solid #fff;z-index:3"></div>`;
+    return `${gateDots}${chestDots}${bossDots}${goalDot}${playerDot}`;
   }
 
   private updateChroniclesHudFast(): void {
@@ -702,6 +747,10 @@ export class UIController {
     const curseEl = this.root.querySelector('#chron-curse-pill') as HTMLElement | null;
     if (curseEl && hud.hasCurse) {
       curseEl.textContent = `☠️ Curse${hud.activeSpawners ? ` • ⚰️ ${hud.activeSpawners}` : ''}`;
+    }
+    const mmEl = this.root.querySelector('#chron-minimap') as HTMLElement | null;
+    if (mmEl && hud.minimap) {
+      mmEl.innerHTML = `<div class="mm-tag">Ch.${hud.chapterNum}</div>${this.renderMinimapDots(hud.minimap)}`;
     }
   }
 
@@ -789,6 +838,7 @@ export class UIController {
     if (this.activeModal === 'stages') return this.renderStagesModal();
     if (this.activeModal === 'raid') return this.renderRaidModal();
     if (this.activeModal === 'backup') return this.renderBackupModal();
+    if (this.activeModal === 'codex') return this.renderArtifactCodexModal();
     if (this.activeModal === 'chronicles_map') return this.renderChroniclesMapModal();
     if (this.activeModal === 'chronicles_result') return this.renderChroniclesResultModal();
     if (this.activeModal === 'result') return this.renderResultModal();
@@ -847,11 +897,152 @@ export class UIController {
     return NUSANTARA_CHAPTERS;
   }
 
+  private renderArtifactCodexModal(): string {
+    const cleared = this.save.chroniclesCleared || {};
+    const equipped = this.save.equippedArtifacts || [];
+    const claimed = this.save.claimedCodexRegions || [];
+    const regions: Array<{ id: FactionId; label: string }> = [
+      { id: 'nusantara', label: '🐉 Wilwatikta Archipelago (Nusantara)' },
+      { id: 'greece', label: '🛡️ Olympia Frost Peaks (Greece)' },
+      { id: 'persia', label: '🌙 Persepolis Dunes (Persia)' },
+      { id: 'egypt', label: '☀️ Sunlit Nile Tombs (Egypt)' },
+      { id: 'rome', label: '🏛️ Imperial Steel Gate (Rome)' },
+      { id: 'universal', label: '🔥 Obsidian Rift (Act VI)' },
+    ];
+
+    const sectionsHtml = regions
+      .map((reg) => {
+        const arts = ARTIFACT_DEFS.filter((a) => a.region === reg.id);
+        const unlockedCount = arts.filter((a) => (cleared[reg.id] || 0) >= a.unlockChapter).length;
+        const canClaimGem = unlockedCount >= 1 && !claimed.includes(reg.id);
+        const isClaimed = claimed.includes(reg.id);
+        const visibleArts =
+          this.codexTab === 'equipped' ? arts.filter((a) => equipped.includes(a.id)) : arts;
+        if (this.codexTab === 'equipped' && visibleArts.length === 0) return '';
+
+        const artCards = visibleArts
+          .map((a, idx) => {
+            const isUnlocked = (cleared[reg.id] || 0) >= a.unlockChapter;
+            const isEq = equipped.includes(a.id);
+            const stars = '★'.repeat(idx + 1);
+            return `
+              <div class="codex-slot ${isUnlocked ? '' : 'locked'} ${isEq ? 'equipped' : ''}">
+                <img src="assets/sprites/${a.spriteKey}.png" alt="${a.name}" />
+                <div style="font-size:11px;font-weight:800;text-align:center;color:${isUnlocked ? '#ffe49c' : '#a89a82'}">${a.name}</div>
+                <div style="font-size:10px;color:#ffd54f">${stars}</div>
+                <div style="font-size:10px;color:#8bf5b5">+${a.atkBonusPct}% ATK • +${a.hpBonusPct}% HP</div>
+                ${
+                  isUnlocked
+                    ? `<button class="${isEq ? 'btn-secondary' : 'btn-primary'}" style="padding:3px 10px;font-size:10px;margin-top:2px" data-equip-art="${a.id}">${isEq ? 'Equipped' : 'Equip'}</button>`
+                    : `<div style="font-size:9px;color:#b7a88e;text-align:center">🔒 ${a.unlockHint}</div>`
+                }
+              </div>
+            `;
+          })
+          .join('');
+
+        const gemBox =
+          this.codexTab === 'all'
+            ? `
+              <div class="codex-reward-slot" style="opacity:${isClaimed ? 0.6 : 1}">
+                <div style="font-size:22px">💎</div>
+                <div style="font-size:13px;font-weight:900;color:#70d6ff">100 Gems</div>
+                <div style="font-size:9px;color:#d5c5a8">${unlockedCount}/3 Collected</div>
+                ${
+                  isClaimed
+                    ? `<span style="font-size:10px;font-weight:800;color:#52f294">✅ Claimed</span>`
+                    : `<button class="btn-primary" style="padding:3px 10px;font-size:10px" data-claim-codex="${reg.id}" ${canClaimGem ? '' : 'disabled'}>${canClaimGem ? 'Claim!' : '🔒 Clear Ch.1'}</button>`
+                }
+              </div>
+            `
+            : '';
+
+        return `
+          <div class="codex-region-title">${reg.label}</div>
+          <div class="codex-row">${artCards}${gemBox}</div>
+        `;
+      })
+      .join('');
+
+    return `
+      <div class="modal-backdrop">
+        <div class="parchment-modal">
+          <div class="parchment-roller-top">
+            <h2>📖 Artifact Codex (Equipped: ${equipped.length}/3)</h2>
+            <button class="modal-close" data-action="close-modal">✕ Close</button>
+          </div>
+          <div class="modal-body">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:8px">
+              <div style="font-size:12px;font-weight:700;color:#4a2d14">
+                Clear Chronicles Chapters to unlock Artifacts, equip up to 3, & claim 💎100 Gems per Region!
+              </div>
+              <div style="display:flex;gap:6px">
+                <button class="pill-btn ${this.codexTab === 'all' ? 'active' : ''}" data-codex-tab="all">Codex</button>
+                <button class="pill-btn ${this.codexTab === 'equipped' ? 'active' : ''}" data-codex-tab="equipped">Equipped (${equipped.length})</button>
+              </div>
+            </div>
+            ${sectionsHtml || '<div style="text-align:center;padding:26px;color:#5c3d22;font-weight:700">No Artifacts equipped yet! Clear any Chronicles Chapter 1 to unlock your first Artifact.</div>'}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderChroniclesMapModal(): string {
     const c = this.save.chroniclesCleared || {};
     const activeSaga = this.selectedChronSaga;
     const clearedActive = c[activeSaga] || 0;
     const chapters = this.getChaptersForSaga(activeSaga);
+
+    if (this.chronMapView === 'world') {
+      const pins: Array<{
+        saga: 'nusantara' | 'greece' | 'persia' | 'egypt' | 'rome' | 'universal';
+        label: string;
+        left: string;
+        top: string;
+        total: number;
+        isFinal?: boolean;
+      }> = [
+        { saga: 'nusantara', label: `🐉 Nusantara (${c.nusantara || 0}/20)`, left: '22%', top: '76%', total: 20 },
+        { saga: 'greece', label: `🛡️ Greece (${c.greece || 0}/20)`, left: '19%', top: '34%', total: 20 },
+        { saga: 'persia', label: `🌙 Persia (${c.persia || 0}/20)`, left: '53%', top: '48%', total: 20 },
+        { saga: 'egypt', label: `☀️ Egypt (${c.egypt || 0}/20)`, left: '81%', top: '36%', total: 20 },
+        { saga: 'rome', label: `🏛️ Rome (${c.rome || 0}/20)`, left: '80%', top: '75%', total: 20 },
+        { saga: 'universal', label: `🔥 Act VI (${c.universal || 0}/10)`, left: '54%', top: '18%', total: 10, isFinal: true },
+      ];
+
+      return `
+        <div class="modal-backdrop">
+          <div class="parchment-modal">
+            <div class="parchment-roller-top">
+              <h2>🗺️ Adventure Map — 110 Chronicles Chapters</h2>
+              <div style="display:flex;gap:8px;align-items:center">
+                <button class="btn-primary" data-action="open-codex">📖 Artifact Codex</button>
+                <button class="modal-close" data-action="close-modal">✕ Exit</button>
+              </div>
+            </div>
+            <div class="modal-body" style="padding:12px 16px">
+              <div class="world-map-stage">
+                <img src="assets/maps/chronicles_world_map.jpg" alt="Citadel World Map" />
+                ${pins
+                  .map(
+                    (p) => `
+                    <div class="map-pin" style="left:${p.left};top:${p.top}" data-world-pin="${p.saga}">
+                      <div class="map-pin-orb ${p.isFinal ? 'final' : ''}">⚔️</div>
+                      <div class="map-pin-label">${p.label}</div>
+                    </div>
+                  `
+                  )
+                  .join('')}
+              </div>
+              <div style="text-align:center;font-size:12px;font-weight:800;color:#4a2d14;margin-top:8px">
+                Tap any glowing ⚔️ Region Pin on the Adventure Map to enter its 20-Chapter Saga!
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
 
     const sagaDesc: Record<'nusantara' | 'greece' | 'persia' | 'egypt' | 'rome' | 'universal', string> = {
       nusantara:
@@ -887,13 +1078,16 @@ export class UIController {
 
     return `
       <div class="modal-backdrop">
-        <div class="modal-card">
-          <div class="modal-header">
-            <h2>🧭 Citadel Chronicles — 110 Playable Chapters (Lore: ${this.save.loreTabletsFound.length} • Relics: ${this.save.relicsUnlocked.length}/6)</h2>
-            <button class="modal-close" data-action="close-modal">✕ Close</button>
+        <div class="parchment-modal">
+          <div class="parchment-roller-top">
+            <h2>🧭 ${activeSaga.toUpperCase()} SAGA — Select Chapter</h2>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="btn-primary" data-action="chron-back-world">🗺️ World Map</button>
+              <button class="modal-close" data-action="close-modal">✕ Close</button>
+            </div>
           </div>
           <div class="modal-body">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
               <button class="pill-btn ${activeSaga === 'nusantara' ? 'active' : ''}" data-chron-saga="nusantara">🐉 Nusantara (${c.nusantara || 0}/20)</button>
               <button class="pill-btn ${activeSaga === 'greece' ? 'active' : ''}" data-chron-saga="greece">🛡️ Greece (${c.greece || 0}/20)</button>
               <button class="pill-btn ${activeSaga === 'persia' ? 'active' : ''}" data-chron-saga="persia">🌙 Persia (${c.persia || 0}/20)</button>
@@ -901,7 +1095,7 @@ export class UIController {
               <button class="pill-btn ${activeSaga === 'rome' ? 'active' : ''}" data-chron-saga="rome">🏛️ Rome (${c.rome || 0}/20)</button>
               <button class="pill-btn ${activeSaga === 'universal' ? 'active' : ''}" style="border-color:#ff6b6b" data-chron-saga="universal">🔥 Act VI (${c.universal || 0}/10)</button>
             </div>
-            <div style="font-size:12px;color:#d5c5a8;margin-bottom:10px">
+            <div style="font-size:12px;color:#3a2412;margin-bottom:10px">
               ${sagaDesc[activeSaga]}
             </div>
             <div class="grid-cards">${chapterCards}</div>
@@ -1578,7 +1772,16 @@ export class UIController {
           }
         } else if (act === 'open-chronicles') {
           soundEngine.play('select');
+          this.chronMapView = 'world';
           this.activeModal = 'chronicles_map';
+          this.render();
+        } else if (act === 'chron-back-world') {
+          soundEngine.play('select');
+          this.chronMapView = 'world';
+          this.render();
+        } else if (act === 'open-codex') {
+          soundEngine.play('select');
+          this.activeModal = 'codex';
           this.render();
         } else if (act === 'chron-exit') {
           soundEngine.play('select');
@@ -1830,6 +2033,66 @@ export class UIController {
           soundEngine.play('summon');
           this.lastPulls = res;
           this.render();
+        }
+      });
+    });
+
+    // World Map region pin clicks
+    this.root.querySelectorAll('[data-world-pin]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.selectedChronSaga = el.getAttribute('data-world-pin') as
+          | 'nusantara'
+          | 'greece'
+          | 'persia'
+          | 'egypt'
+          | 'rome'
+          | 'universal';
+        this.chronMapView = 'chapters';
+        this.render();
+      });
+    });
+
+    // Artifact Codex tabs, equip & claim
+    this.root.querySelectorAll('[data-codex-tab]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.codexTab = el.getAttribute('data-codex-tab') as 'all' | 'equipped';
+        this.render();
+      });
+    });
+    this.root.querySelectorAll('[data-equip-art]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-equip-art')!;
+        this.save.equippedArtifacts = this.save.equippedArtifacts || [];
+        const idx = this.save.equippedArtifacts.indexOf(id);
+        if (idx >= 0) {
+          this.save.equippedArtifacts.splice(idx, 1);
+          soundEngine.play('select');
+          this.showToast(`Unequipped ${ARTIFACT_MAP[id]?.name || 'Artifact'}`);
+        } else if (this.save.equippedArtifacts.length < 3) {
+          this.save.equippedArtifacts.push(id);
+          soundEngine.play('buff');
+          haptics.light();
+          this.showToast(`Equipped ${ARTIFACT_MAP[id]?.name || 'Artifact'}!`);
+        } else {
+          this.showToast('Max 3 Artifacts equipped! Unequip one first.');
+        }
+        persistSave(this.save);
+        this.render();
+      });
+    });
+    this.root.querySelectorAll('[data-claim-codex]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const reg = el.getAttribute('data-claim-codex')!;
+        this.save.claimedCodexRegions = this.save.claimedCodexRegions || [];
+        if (!this.save.claimedCodexRegions.includes(reg)) {
+          this.save.claimedCodexRegions.push(reg);
+          this.save.gems += 100;
+          persistSave(this.save);
+          soundEngine.play('victory');
+          haptics.success();
+          this.showToast('💎 Claimed +100 Gems from Artifact Codex!');
         }
       });
     });

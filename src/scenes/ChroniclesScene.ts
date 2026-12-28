@@ -538,12 +538,76 @@ export class ChroniclesScene extends Phaser.Scene {
       this.worldGroup.add(ground);
     }
 
-    // Map border frame
-    const border = this.add
-      .rectangle(ch.mapWidth / 2, ch.mapHeight / 2, ch.mapWidth - 12, ch.mapHeight - 12)
-      .setStrokeStyle(10, 0x2c2117, 0.95)
-      .setDepth(5);
-    this.worldGroup.add(border);
+    // Secrets of Grindea-style winding dirt/stone path from start to goal
+    const pathGfx = this.add.graphics().setDepth(1);
+    const pathOuter = ch.tileKey === 'sand' ? 0xb5894c : ch.tileKey === 'volcanic' ? 0x2b1b17 : 0x7a5c36;
+    const pathInner = ch.tileKey === 'sand' ? 0xdcb474 : ch.tileKey === 'volcanic' ? 0x452d26 : 0xc29e61;
+    const midX = ch.mapWidth / 2;
+    const midY = ch.mapHeight / 2 + (ch.chapterNum % 2 === 0 ? -55 : 55);
+    const pts = [
+      new Phaser.Math.Vector2(ch.playerStart.x, ch.playerStart.y),
+      new Phaser.Math.Vector2(ch.mapWidth * 0.3, ch.mapHeight * 0.44),
+      new Phaser.Math.Vector2(midX, midY),
+      new Phaser.Math.Vector2(ch.mapWidth * 0.72, ch.mapHeight * 0.54),
+      new Phaser.Math.Vector2(ch.goalPoint.x, ch.goalPoint.y),
+    ];
+    const curve = new Phaser.Curves.Spline(pts);
+    const sampled = curve.getPoints(48);
+    pathGfx.lineStyle(62, pathOuter, 0.48);
+    pathGfx.beginPath();
+    sampled.forEach((p, i) => (i === 0 ? pathGfx.moveTo(p.x, p.y) : pathGfx.lineTo(p.x, p.y)));
+    pathGfx.strokePath();
+    pathGfx.lineStyle(44, pathInner, 0.56);
+    pathGfx.beginPath();
+    sampled.forEach((p, i) => (i === 0 ? pathGfx.moveTo(p.x, p.y) : pathGfx.lineTo(p.x, p.y)));
+    pathGfx.strokePath();
+
+    // Scattered small flora, pebbles, and grass tufts across the map
+    const tuftGfx = this.add.graphics().setDepth(2);
+    const flowerColors =
+      ch.tileKey === 'grass'
+        ? [0xffd54f, 0xff7b72, 0xd69eff, 0xffffff]
+        : ch.tileKey === 'highland'
+          ? [0xd9f2ff, 0x81ecec, 0xffffff]
+          : ch.tileKey === 'volcanic'
+            ? [0xff6b35, 0xffd54f]
+            : [0xe6c382, 0x8c714a];
+    for (let i = 0; i < 42; i++) {
+      const fx = 90 + ((i * 197 + ch.chapterNum * 53) % (ch.mapWidth - 180));
+      const fy = 90 + ((i * 131 + ch.chapterNum * 37) % (ch.mapHeight - 180));
+      tuftGfx.fillStyle(0x000000, 0.14);
+      tuftGfx.fillEllipse(fx, fy + 4, 12, 5);
+      tuftGfx.fillStyle(flowerColors[i % flowerColors.length], 0.8);
+      tuftGfx.fillCircle(fx, fy, 3.2);
+      tuftGfx.fillCircle(fx + 5, fy - 2, 2.2);
+    }
+    this.worldGroup.add(pathGfx);
+    this.worldGroup.add(tuftGfx);
+
+    // Dense lush canopy / cliff / oasis perimeter border framing all 4 edges (Secrets of Grindea style!)
+    const borderProp =
+      ch.tileKey === 'grass'
+        ? 'forest_tile'
+        : ch.tileKey === 'highland'
+          ? 'hills_tile'
+          : ch.tileKey === 'sand'
+            ? 'palm_oasis'
+            : 'ancient_ruins';
+    if (this.textures.exists(borderProp)) {
+      const step = 88;
+      for (let x = 24; x <= ch.mapWidth - 24; x += step) {
+        const topP = this.add.image(x, 26, borderProp).setScale(0.58).setDepth(12);
+        const botP = this.add.image(x + 22, ch.mapHeight - 24, borderProp).setScale(0.6).setDepth(620);
+        this.worldGroup.add(topP);
+        this.worldGroup.add(botP);
+      }
+      for (let y = 90; y <= ch.mapHeight - 90; y += step) {
+        const leftP = this.add.image(24, y, borderProp).setScale(0.56).setDepth(20 + Math.round(y));
+        const rightP = this.add.image(ch.mapWidth - 24, y, borderProp).setScale(0.56).setDepth(20 + Math.round(y));
+        this.worldGroup.add(leftP);
+        this.worldGroup.add(rightP);
+      }
+    }
 
     // Poison Zones
     for (const pz of ch.poisonZones) {
@@ -665,21 +729,33 @@ export class ChroniclesScene extends Phaser.Scene {
       });
     }
 
-    // Lore Tablets
+    // Lore Tablets (with Secrets of Grindea-style white "!" speech bubble!)
     for (const tab of ch.tablets) {
-      const sp = this.add.image(tab.x, tab.y, 'ancient_ruins').setScale(0.44).setDepth(12);
-      const lbl = this.add
-        .text(tab.x, tab.y - 36, '📜 Lore', {
-          fontSize: '11px',
+      const sp = this.add.image(tab.x, tab.y, 'ancient_ruins').setScale(0.46).setDepth(12);
+      const bubble = this.add
+        .circle(tab.x, tab.y - 40, 13, 0xffffff, 0.96)
+        .setStrokeStyle(2, 0x1a120b, 1)
+        .setDepth(14);
+      const excl = this.add
+        .text(tab.x, tab.y - 40, '!', {
+          fontFamily: 'Georgia, serif',
+          fontSize: '16px',
           fontStyle: 'bold',
-          color: '#ffd54f',
-          stroke: '#000',
-          strokeThickness: 3,
+          color: '#1a120b',
         })
         .setOrigin(0.5)
-        .setDepth(13);
+        .setDepth(15);
+      this.tweens.add({
+        targets: [bubble, excl],
+        y: tab.y - 46,
+        duration: 620,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
       this.worldGroup.add(sp);
-      this.worldGroup.add(lbl);
+      this.worldGroup.add(bubble);
+      this.worldGroup.add(excl);
       this.tablets.push({ ...tab, read: false, sprite: sp });
     }
 
@@ -1702,6 +1778,7 @@ export class ChroniclesScene extends Phaser.Scene {
   private emitHud(force: boolean): void {
     if (!force && !this.active) return;
     const ch = this.chapter;
+    const leader = this.party[this.activeHeroIdx];
     window.dispatchEvent(
       new CustomEvent('citadel:chronicles-hud', {
         detail: {
@@ -1718,6 +1795,19 @@ export class ChroniclesScene extends Phaser.Scene {
           activeSpawners: this.spawners.filter((s) => s.alive).length,
           hasArtillery: Boolean(ch && ch.artilleryIntervalMs),
           activeHeroIdx: this.activeHeroIdx,
+          minimap: ch
+            ? {
+                w: ch.mapWidth,
+                h: ch.mapHeight,
+                px: leader?.x || ch.playerStart.x,
+                py: leader?.y || ch.playerStart.y,
+                gx: ch.goalPoint.x,
+                gy: ch.goalPoint.y,
+                chests: this.chests.filter((c) => !c.opened).map((c) => ({ x: c.x, y: c.y })),
+                bosses: this.enemies.filter((e) => e.alive && e.isBoss).map((e) => ({ x: e.x, y: e.y })),
+                gates: this.gates.filter((g) => !g.opened).map((g) => ({ x: g.x + g.w / 2, y: g.y + g.h / 2 })),
+              }
+            : null,
           party: this.party.map((m) => ({
             idx: m.idx,
             name: m.name,

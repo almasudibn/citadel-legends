@@ -723,19 +723,221 @@
       display: flex;
       align-items: center;
       gap: 7px;
-      width: 148px;
-      padding: 4px 8px 4px 5px;
-      background: rgba(20, 15, 11, 0.9);
-      border: 1.5px solid #6b5230;
-      border-radius: 10px;
+      width: 174px;
+      padding: 5px 9px 5px 5px;
+      background: linear-gradient(180deg, #3b2a19 0%, #1c130c 100%);
+      border: 2px solid #c9963b;
+      border-radius: 12px;
       cursor: pointer;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 228, 156, 0.35);
     }
     .chron-member-pill.active {
-      border-color: #ffd54f;
-      box-shadow: 0 0 12px rgba(255, 213, 79, 0.45);
+      border-color: #ffe49c;
+      box-shadow: 0 0 14px rgba(255, 213, 79, 0.65), inset 0 0 8px rgba(255, 213, 79, 0.25);
     }
     .chron-member-pill.dead { opacity: 0.4; filter: grayscale(1); }
-    .chron-member-pill img { width: 32px; height: 32px; object-fit: contain; }
+    .chron-member-pill img {
+      width: 36px;
+      height: 36px;
+      object-fit: contain;
+      background: radial-gradient(circle, #573d22, #1b120b);
+      border: 1.5px solid #e5b85c;
+      border-radius: 50%;
+      padding: 2px;
+    }
+    .chron-member-pill .bar-hp {
+      background: linear-gradient(90deg, #c0392b, #ff5252);
+    }
+    .chron-member-pill .bar-en {
+      background: linear-gradient(90deg, #7e22ce, #c084fc);
+    }
+
+    /* PARCHMENT SCROLL MINIMAP (Secrets of Grindea style!) */
+    .parchment-minimap {
+      position: fixed;
+      top: 58px;
+      right: max(14px, env(safe-area-inset-right));
+      width: 146px;
+      height: 92px;
+      background: linear-gradient(135deg, #f5dfa8 0%, #e4be73 60%, #d4a654 100%);
+      border: 2.5px solid #6b4423;
+      border-radius: 8px 14px 8px 8px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65), inset 0 0 14px rgba(107, 68, 35, 0.45);
+      pointer-events: none;
+      z-index: 30;
+      overflow: hidden;
+    }
+    .parchment-minimap::after {
+      content: '';
+      position: absolute;
+      right: 0;
+      top: 0;
+      bottom: 0;
+      width: 10px;
+      background: linear-gradient(90deg, rgba(107, 68, 35, 0.35), #cfa04e 55%, #6b4423);
+      border-left: 1px solid #6b4423;
+    }
+    .mm-tag {
+      position: absolute;
+      top: 2px;
+      left: 5px;
+      font-family: Georgia, serif;
+      font-size: 10px;
+      font-weight: 900;
+      color: #3d2412;
+      text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+      z-index: 2;
+    }
+    .mm-dot {
+      position: absolute;
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+    }
+
+    /* PARCHMENT SCROLL MODALS (Adventure Map & Artifact Codex!) */
+    .parchment-modal {
+      width: min(940px, 95vw);
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(180deg, #f3deb1 0%, #ebd096 100%);
+      color: #3a2412;
+      border: 4px solid #6b4423;
+      border-radius: 14px;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), inset 0 0 24px rgba(139, 90, 43, 0.3);
+      overflow: hidden;
+    }
+    .parchment-roller-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 18px;
+      background: linear-gradient(180deg, #c69753 0%, #8f5e28 50%, #6b4423 100%);
+      border-bottom: 3px solid #4a2d14;
+      color: #fff6dc;
+    }
+    .parchment-roller-top h2 {
+      margin: 0;
+      font-family: Georgia, serif;
+      font-size: 18px;
+      color: #fff3cc;
+      text-shadow: 0 2px 4px #2a180a;
+    }
+    .world-map-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      max-height: 58vh;
+      margin: 0 auto;
+      border: 3px solid #7d5329;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: inset 0 0 20px rgba(0, 0, 0, 0.45);
+      background: #2b4c59;
+    }
+    .world-map-stage img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .map-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      cursor: pointer;
+      transition: transform 0.14s;
+      z-index: 5;
+    }
+    .map-pin:hover { transform: translate(-50%, -56%) scale(1.08); }
+    .map-pin-orb {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 30%, #7ef9ff, #1ca7c9 70%, #0d5e7a);
+      border: 2.5px solid #fff6dc;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7), 0 0 14px rgba(126, 249, 255, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+    }
+    .map-pin-orb.final {
+      background: radial-gradient(circle at 35% 30%, #ff9c94, #d63031 70%, #631111);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.7), 0 0 16px rgba(255, 94, 87, 0.8);
+    }
+    .map-pin-label {
+      margin-top: 3px;
+      padding: 2px 8px;
+      background: rgba(26, 17, 10, 0.9);
+      border: 1px solid #f5d27a;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 800;
+      color: #ffe8a3;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+    }
+
+    /* ARTIFACT CODEX PARCHMENT GRID */
+    .codex-region-title {
+      text-align: center;
+      font-family: Georgia, serif;
+      font-weight: 900;
+      font-size: 14px;
+      color: #4a2d14;
+      background: linear-gradient(90deg, transparent, rgba(168, 122, 58, 0.32), transparent);
+      padding: 5px 0;
+      margin: 12px 0 8px;
+    }
+    .codex-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    .codex-slot {
+      background: linear-gradient(180deg, #27372d 0%, #15211a 100%);
+      border: 2.5px solid #c9963b;
+      border-radius: 10px;
+      padding: 8px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      color: #fff6dc;
+      position: relative;
+      box-shadow: 0 4px 10px rgba(58, 36, 18, 0.35);
+    }
+    .codex-slot.locked {
+      background: linear-gradient(180deg, #2a241e 0%, #17130f 100%);
+      border-color: #7d6238;
+      opacity: 0.78;
+    }
+    .codex-slot.equipped {
+      border-color: #52f294;
+      box-shadow: 0 0 14px rgba(82, 242, 148, 0.6);
+    }
+    .codex-slot img {
+      width: 44px;
+      height: 44px;
+      object-fit: contain;
+    }
+    .codex-slot.locked img { filter: grayscale(1) brightness(0.45); }
+    .codex-reward-slot {
+      background: linear-gradient(180deg, #1f3326 0%, #101f15 100%);
+      border: 2.5px solid #52f294;
+      border-radius: 10px;
+      padding: 8px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      color: #8bf5b5;
+      text-align: center;
+    }
 
     .chron-controls-bottom {
       pointer-events: none;

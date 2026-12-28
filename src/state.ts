@@ -1,3 +1,4 @@
+import { ARTIFACT_MAP } from './data/artifacts';
 import {
   HERO_DEFS,
   HERO_MAP,
@@ -47,9 +48,11 @@ export function createInitialSave(): SaveState {
     totalBattlesWon: 0,
     raidBestDamage: 0,
     selectedRaidBoss: 'enemy_colossus',
-    chroniclesCleared: { nusantara: 0, greece: 0, persia: 0, egypt: 0, rome: 0 },
+    chroniclesCleared: { nusantara: 0, greece: 0, persia: 0, egypt: 0, rome: 0, universal: 0 },
     loreTabletsFound: [],
     relicsUnlocked: [],
+    equippedArtifacts: [],
+    claimedCodexRegions: [],
     moralChoices: {},
   };
 }
@@ -111,9 +114,23 @@ export function importSaveCode(rawCode: string, target: SaveState): boolean {
   }
 }
 
+export function getArtifactBonuses(state: SaveState): { atkPct: number; hpPct: number } {
+  let atkPct = 0;
+  let hpPct = 0;
+  for (const id of state.equippedArtifacts || []) {
+    const a = ARTIFACT_MAP[id];
+    if (a) {
+      atkPct += a.atkBonusPct;
+      hpPct += a.hpBonusPct;
+    }
+  }
+  return { atkPct, hpPct };
+}
+
 export function getSquadPower(state: SaveState): number {
   const syn = computeFactionSynergy(state.formation);
-  const synMult = 1 + (syn.atkPct + syn.hpPct) / 200;
+  const art = getArtifactBonuses(state);
+  const synMult = 1 + (syn.atkPct + syn.hpPct + art.atkPct + art.hpPct) / 200;
   let total = 0;
   for (const id of state.formation) {
     if (!id) continue;

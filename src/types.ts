@@ -119,6 +119,8 @@ export interface SaveState {
   chroniclesCleared: Record<string, number>; // e.g. { nusantara: 3 }
   loreTabletsFound: string[];
   relicsUnlocked: string[];
+  equippedArtifacts: string[]; // Up to 3 equipped Artifact IDs
+  claimedCodexRegions: string[]; // Regions whose 💎100 milestone was claimed
   moralChoices: Record<string, string>;
 }
 
