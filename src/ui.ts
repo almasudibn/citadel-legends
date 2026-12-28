@@ -1,4 +1,6 @@
 import { soundEngine } from './audio';
+import { NUSANTARA_CHAPTERS } from './data/chronicles/nusantara';
+import type { ChronicleChapterDef, ChronicleRunResult, DialogueLine } from './data/chronicles/types';
 import {
   FACTION_INFO,
   HERO_MAP,
@@ -10,6 +12,7 @@ import {
 import { CAMPAIGN_STAGES, getStageDef } from './data/stages';
 import { haptics } from './haptics';
 import type { BattleScene } from './scenes/BattleScene';
+import type { ChroniclesScene } from './scenes/ChroniclesScene';
 import {
   ascendHeroStar,
   autoBuildBestSquad,
@@ -25,7 +28,16 @@ import {
 } from './state';
 import type { BattleHeroSnapshot, BattleResult, FactionId, HeroRole, SaveState } from './types';
 
-type ActiveModal = null | 'heroes' | 'formation' | 'tavern' | 'stages' | 'raid' | 'result';
+type ActiveModal =
+  | null
+  | 'heroes'
+  | 'formation'
+  | 'tavern'
+  | 'stages'
+  | 'raid'
+  | 'chronicles_map'
+  | 'chronicles_result'
+  | 'result';
 type HeroSortKey = 'power' | 'hp' | 'atk' | 'def' | 'level' | 'stars';
 
 interface BossHudInfo {
@@ -60,6 +72,20 @@ export class UIController {
   private lastUpgradedHeroId: string | null = null;
   private upgradeFlashTimer: number | null = null;
   private cutinTimer: number | null = null;
+
+  // Chronicles Mode state
+  private inChronicles = false;
+  private chronHud: {
+    chapterNum: number;
+    title: string;
+    objective: string;
+    hasPuzzle: boolean;
+    activeHeroIdx: number;
+    party: Array<{ idx: number; name: string; spriteKey: string; hp: number; maxHp: number; energy: number; alive: boolean }>;
+  } | null = null;
+  private activeDialogue: { lines: DialogueLine[]; idx: number; source: string } | null = null;
+  private lastChronResult: ChronicleRunResult | null = null;
+  private activeChronChapter: ChronicleChapterDef | null = null;
 
   constructor(root: HTMLElement, save: SaveState) {
     this.root = root;
@@ -117,6 +143,47 @@ export class UIController {
       this.showToast(info);
     });
 
+    // Chronicles HUD updates
+    window.addEventListener('citadel:chronicles-hud', (ev: Event) => {
+      const d = (ev as CustomEvent).detail;
+      this.chronHud = d;
+      if (this.inChronicles && !this.activeDialogue && !this.activeModal) {
+        this.updateChroniclesHudFast();
+      }
+    });
+
+    // Chronicles RPG Dialogue
+    window.addEventListener('citadel:chronicles-dialogue', (ev: Event) => {
+      const d = (ev as CustomEvent).detail as { lines: DialogueLine[]; source: string };
+      this.activeDialogue = { lines: d.lines, idx: 0, source: d.source };
+      this.render();
+    });
+
+    // Chronicles Chapter Ended
+    window.addEventListener('citadel:chronicles-ended', (ev: Event) => {
+      const res = (ev as CustomEvent).detail as ChronicleRunResult;
+      this.lastChronResult = res;
+      this.save.gold += res.rewardGold;
+      this.save.gems += res.rewardGems;
+      this.save.shards += res.rewardShards;
+      if (res.victory) {
+        const prev = this.save.chroniclesCleared?.[res.faction] || 0;
+        if (res.chapterNum > prev) {
+          this.save.chroniclesCleared = { ...this.save.chroniclesCleared, [res.faction]: res.chapterNum };
+        }
+        if (res.relicUnlocked && !this.save.relicsUnlocked.includes(res.relicUnlocked)) {
+          this.save.relicsUnlocked.push(res.relicUnlocked);
+        }
+      }
+      persistSave(this.save);
+      if (res.victory && res.outroDialogue.length > 0) {
+        this.activeDialogue = { lines: res.outroDialogue, idx: 0, source: 'outro' };
+      } else {
+        this.activeModal = 'chronicles_result';
+      }
+      this.render();
+    });
+
     // Listen for battle end
     window.addEventListener('citadel:battle-ended', (ev: Event) => {
       const result = (ev as CustomEvent).detail as BattleResult;
@@ -149,6 +216,49 @@ export class UIController {
 
   private getScene(): BattleScene | undefined {
     return (window as unknown as { __battleScene?: BattleScene }).__battleScene;
+  }
+
+  private getChronScene(): ChroniclesScene | undefined {
+    return (window as unknown as { __chroniclesScene?: ChroniclesScene }).__chroniclesScene;
+  }
+
+  private enterChroniclesChapter(ch: ChronicleChapterDef): void {
+    const game = (window as unknown as { __phaserGame?: Phaser.Game }).__phaserGame;
+    if (!game) return;
+    this.activeModal = null;
+    this.inChronicles = true;
+    this.activeChronChapter = ch;
+    this.activeDialogue = null;
+    this.clearUltimateCutIn();
+
+    if (game.scene.isActive('BattleScene')) {
+      game.scene.sleep('BattleScene');
+    }
+    if (!game.scene.isActive('ChroniclesScene')) {
+      game.scene.start('ChroniclesScene');
+    }
+    window.setTimeout(() => {
+      this.getChronScene()?.startChapter(this.save, ch);
+      this.render();
+    }, 60);
+  }
+
+  private exitChroniclesToCamp(): void {
+    const game = (window as unknown as { __phaserGame?: Phaser.Game }).__phaserGame;
+    this.getChronScene()?.stopChronicles();
+    this.inChronicles = false;
+    this.chronHud = null;
+    this.activeDialogue = null;
+    this.activeModal = null;
+    this.clearUltimateCutIn();
+    if (game) {
+      if (game.scene.isActive('ChroniclesScene')) {
+        game.scene.stop('ChroniclesScene');
+      }
+      game.scene.wake('BattleScene');
+    }
+    this.getScene()?.loadPreview(this.save);
+    this.render();
   }
 
   public showToast(msg: string): void {
@@ -227,6 +337,11 @@ export class UIController {
     // Preserve scroll position of any open modal across re-renders
     const prevModalBody = this.root.querySelector('.modal-body') as HTMLElement | null;
     const savedScrollTop = prevModalBody ? prevModalBody.scrollTop : 0;
+
+    if (this.inChronicles) {
+      this.renderChroniclesScreen();
+      return;
+    }
 
     const stage = getStageDef(this.save.selectedStage);
     const squadPower = getSquadPower(this.save);
@@ -336,6 +451,10 @@ export class UIController {
             <span class="ico">🐉</span>
             <span style="color:#ff9c94">Boss Raid</span>
           </button>
+          <button class="nav-btn" data-action="open-chronicles" style="border-color:#52f294">
+            <span class="ico">🧭</span>
+            <span style="color:#8bf5b5">Chronicles</span>
+          </button>
         </div>
         <div>
           <button class="fight-btn" data-action="start-battle">⚔️ FIGHT!</button>
@@ -436,14 +555,270 @@ export class UIController {
     }
   }
 
+  private renderChroniclesScreen(): void {
+    const ch = this.activeChronChapter;
+    const hud = this.chronHud;
+    const activeHero = hud?.party[hud.activeHeroIdx];
+    const ultReady = Boolean(activeHero && activeHero.alive && activeHero.energy >= 100);
+
+    const topBar = `
+      <div class="top-bar">
+        <div class="top-group">
+          <div class="brand-pill" style="border-color:#52f294;color:#8bf5b5">🧭 CHRONICLES • Ch.${ch?.chapterNum || 1}</div>
+          <div style="font-size:12px;font-weight:700;color:#f5d27a">${ch?.title || ''}</div>
+          <div style="font-size:11px;color:#d5c5a8;max-width:460px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${hud?.objective || ch?.objectiveText || ''}</div>
+        </div>
+        <div class="top-group">
+          ${hud?.hasPuzzle ? `<button class="icon-btn" data-action="chron-reset-puzzle">↺ Reset Puzzle</button>` : ''}
+          <button class="icon-btn" style="border-color:#e05347;color:#ff9c94" data-action="chron-exit">✕ Exit</button>
+        </div>
+      </div>
+    `;
+
+    const partyHtml = hud
+      ? `
+        <div class="chron-party-col" id="chron-party-col">
+          ${hud.party
+            .map((m) => {
+              const hpPct = Math.max(0, Math.min(100, Math.round((m.hp / m.maxHp) * 100)));
+              const enPct = Math.max(0, Math.min(100, m.energy));
+              return `
+                <div class="chron-member-pill ${m.idx === hud.activeHeroIdx ? 'active' : ''} ${!m.alive ? 'dead' : ''}" data-chron-switch="${m.idx}">
+                  <img src="assets/sprites/${m.spriteKey}.png" alt="${m.name}" />
+                  <div style="flex:1;min-width:0">
+                    <div style="font-size:11px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">[${m.idx + 1}] ${m.name}</div>
+                    <div class="bar-track" style="height:5px"><div class="bar-hp" style="width:${hpPct}%"></div></div>
+                    <div class="bar-track" style="height:4px"><div class="bar-en" style="width:${enPct}%"></div></div>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      `
+      : '';
+
+    const controlsHtml =
+      !this.activeDialogue && !this.activeModal
+        ? `
+          <div class="chron-controls-bottom">
+            <div class="joy-base" id="chron-joy-base"><div class="joy-knob" id="chron-joy-knob"></div></div>
+            <div class="chron-action-pad">
+              <button class="act-circle" data-action="chron-dash">💨<span>DASH</span></button>
+              <button class="act-circle" data-action="chron-interact">✨<span>USE</span></button>
+              <button class="act-circle ${ultReady ? 'ult-ready' : ''}" id="chron-ult-btn" data-action="chron-ult">🔥<span>ULT</span></button>
+              <button class="act-circle atk" data-action="chron-atk">⚔️<span>ATK</span></button>
+            </div>
+          </div>
+        `
+        : '';
+
+    const dialogueHtml = this.activeDialogue ? this.renderRpgDialogue() : '';
+    const modalHtml = this.activeModal ? this.renderModal() : '';
+    const toastHtml = this.toastMsg ? `<div class="toast">${this.toastMsg}</div>` : '';
+
+    this.root.innerHTML = `${topBar}${partyHtml}${controlsHtml}${dialogueHtml}${modalHtml}${toastHtml}`;
+    this.bindEvents();
+    this.bindChroniclesJoystick();
+  }
+
+  private updateChroniclesHudFast(): void {
+    const hud = this.chronHud;
+    if (!hud) return;
+    const col = this.root.querySelector('#chron-party-col');
+    if (!col) {
+      this.render();
+      return;
+    }
+    hud.party.forEach((m) => {
+      const el = col.querySelector(`[data-chron-switch="${m.idx}"]`) as HTMLElement | null;
+      if (!el) return;
+      el.classList.toggle('active', m.idx === hud.activeHeroIdx);
+      el.classList.toggle('dead', !m.alive);
+      const hpBar = el.querySelector('.bar-hp') as HTMLElement | null;
+      const enBar = el.querySelector('.bar-en') as HTMLElement | null;
+      if (hpBar) hpBar.style.width = `${Math.max(0, Math.min(100, Math.round((m.hp / m.maxHp) * 100)))}%`;
+      if (enBar) enBar.style.width = `${Math.max(0, Math.min(100, m.energy))}%`;
+    });
+    const ultBtn = this.root.querySelector('#chron-ult-btn');
+    const activeHero = hud.party[hud.activeHeroIdx];
+    if (ultBtn && activeHero) {
+      ultBtn.classList.toggle('ult-ready', activeHero.alive && activeHero.energy >= 100);
+    }
+  }
+
+  private bindChroniclesJoystick(): void {
+    const base = this.root.querySelector('#chron-joy-base') as HTMLElement | null;
+    const knob = this.root.querySelector('#chron-joy-knob') as HTMLElement | null;
+    if (!base || !knob) return;
+    let dragging = false;
+    const maxR = 42;
+
+    const updateStick = (clientX: number, clientY: number) => {
+      const rect = base.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > maxR) {
+        dx = (dx / dist) * maxR;
+        dy = (dy / dist) * maxR;
+      }
+      knob.style.transform = `translate(${dx}px, ${dy}px)`;
+      this.getChronScene()?.setJoystick(dx / maxR, dy / maxR);
+    };
+
+    base.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      base.setPointerCapture(e.pointerId);
+      updateStick(e.clientX, e.clientY);
+    });
+    base.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      updateStick(e.clientX, e.clientY);
+    });
+    const endDrag = () => {
+      dragging = false;
+      knob.style.transform = 'translate(0px, 0px)';
+      this.getChronScene()?.setJoystick(0, 0);
+    };
+    base.addEventListener('pointerup', endDrag);
+    base.addEventListener('pointercancel', endDrag);
+  }
+
+  private renderRpgDialogue(): string {
+    if (!this.activeDialogue) return '';
+    const line = this.activeDialogue.lines[this.activeDialogue.idx];
+    if (!line) return '';
+    const choicesHtml = line.choices
+      ? `
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px">
+          ${line.choices
+            .map(
+              (c, i) =>
+                `<button class="btn-primary" style="text-align:left;white-space:normal" data-chron-choice="${i}">${c.label}</button>`
+            )
+            .join('')}
+        </div>
+      `
+      : `
+        <div style="display:flex;justify-content:flex-end;margin-top:8px">
+          <button class="btn-primary" data-action="chron-next-dialogue">
+            ${this.activeDialogue.idx + 1 < this.activeDialogue.lines.length ? 'Lanjut ➔' : 'Mulai / Tutup ➔'}
+          </button>
+        </div>
+      `;
+
+    return `
+      <div class="rpg-dialogue-backdrop">
+        <div class="rpg-dialogue-box">
+          <img src="assets/sprites/${line.spriteKey}.png" alt="${line.speaker}" />
+          <div style="flex:1">
+            <div class="rpg-speaker">${line.speaker}</div>
+            <div class="rpg-text">${line.text}</div>
+            ${choicesHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   private renderModal(): string {
     if (this.activeModal === 'heroes') return this.renderHeroesModal();
     if (this.activeModal === 'formation') return this.renderFormationModal();
     if (this.activeModal === 'tavern') return this.renderTavernModal();
     if (this.activeModal === 'stages') return this.renderStagesModal();
     if (this.activeModal === 'raid') return this.renderRaidModal();
+    if (this.activeModal === 'chronicles_map') return this.renderChroniclesMapModal();
+    if (this.activeModal === 'chronicles_result') return this.renderChroniclesResultModal();
     if (this.activeModal === 'result') return this.renderResultModal();
     return '';
+  }
+
+  private renderChroniclesMapModal(): string {
+    const clearedNus = this.save.chroniclesCleared?.nusantara || 0;
+    const chapterCards = NUSANTARA_CHAPTERS.map((ch) => {
+      const unlocked = ch.chapterNum <= clearedNus + 1;
+      const cleared = ch.chapterNum <= clearedNus;
+      return `
+        <div class="roster-card ${ch.mustDefeatBoss ? 'Legendary' : ''} ${!unlocked ? '' : ''}" style="opacity:${unlocked ? 1 : 0.45};cursor:${unlocked ? 'pointer' : 'not-allowed'}" data-play-chron="${unlocked ? ch.id : ''}">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong style="color:#f5d27a;font-size:12px">Ch.${ch.chapterNum}: ${ch.title}</strong>
+            <span style="font-size:11px">${!unlocked ? '🔒' : cleared ? '✅' : ch.mustDefeatBoss ? '👑' : '▶'}</span>
+          </div>
+          <div style="font-size:10px;color:#8bf5b5">${ch.puzzleTag} • ${ch.subArc}</div>
+          <div style="font-size:10px;color:#ffd54f">🪙 ${ch.rewardGold} • 💎 ${ch.rewardGems} • ✨ ${ch.rewardShards}</div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div class="modal-header">
+            <h2>🧭 Citadel Chronicles — 5 Faction Sagas (Lore: ${this.save.loreTabletsFound.length} Tablets • Relics: ${this.save.relicsUnlocked.length})</h2>
+            <button class="modal-close" data-action="close-modal">✕ Close</button>
+          </div>
+          <div class="modal-body">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
+              <span class="pill-btn active">🐉 Nusantara (${clearedNus}/20)</span>
+              <span class="pill-btn" style="opacity:0.55">🛡️ Greece — Blizzard & Frost (Milestone 2)</span>
+              <span class="pill-btn" style="opacity:0.55">🌙 Persia — Stealth & Sandstorm (Milestone 2)</span>
+              <span class="pill-btn" style="opacity:0.55">☀️ Egypt — Curse & Undead (Milestone 3)</span>
+              <span class="pill-btn" style="opacity:0.55">🏛️ Rome — Total Siege (Milestone 3)</span>
+            </div>
+            <div style="font-size:12px;color:#d5c5a8;margin-bottom:10px">
+              <strong>Saga 1 — Sumpah di Bawah Gerhana Wilwatikta:</strong> Jelajahi 20 Chapter dengan puzzle Sokoban Barel, Urutan Rune, Kabut Rimba, Rawa Racun, & 4 Totem Boss! Kontrol: Joystick / WASD + Attack (Space) + Dash (Shift) + Interact (E) + Ult (Q).
+            </div>
+            <div class="grid-cards">${chapterCards}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderChroniclesResultModal(): string {
+    const r = this.lastChronResult;
+    if (!r) return '';
+    const nextCh = NUSANTARA_CHAPTERS.find((c) => c.chapterNum === r.chapterNum + 1);
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card" style="width:min(520px, 94vw)">
+          <div class="modal-header">
+            <h2 style="color:${r.victory ? '#52f294' : '#ff7b72'}">
+              ${r.victory ? `🏆 CHAPTER ${r.chapterNum} CLEARED!` : `💀 DEFEATED — Ch.${r.chapterNum}`}
+            </h2>
+            <button class="modal-close" data-action="chron-exit">✕</button>
+          </div>
+          <div class="modal-body" style="text-align:center">
+            <div style="font-size:15px;font-weight:800;color:#f5d27a;margin-bottom:10px">${r.title}</div>
+            ${
+              r.relicUnlocked
+                ? `<div style="padding:10px;background:rgba(245,210,122,0.16);border:1.5px solid #ffd54f;border-radius:10px;margin-bottom:12px;color:#ffd54f;font-weight:900">🗡️ RELIC UNLOCKED: ${r.relicUnlocked}!</div>`
+                : ''
+            }
+            <div style="display:flex;justify-content:center;gap:16px;padding:10px;background:rgba(0,0,0,0.3);border-radius:10px;margin-bottom:12px;font-weight:800">
+              <span style="color:#ffd54f">🪙 +${r.rewardGold}</span>
+              <span style="color:#70d6ff">💎 +${r.rewardGems}</span>
+              <span style="color:#d69eff">✨ +${r.rewardShards}</span>
+            </div>
+            <div style="font-size:12px;color:#b7a88e;margin-bottom:14px">
+              Chests Opened: ${r.chestsLooted} • Lore Tablets Read: ${r.tabletsRead}
+            </div>
+            <div style="display:flex;justify-content:center;gap:10px">
+              <button class="btn-secondary" data-action="chron-exit">Back to Camp</button>
+              <button class="btn-secondary" data-action="chron-retry">Retry Ch.${r.chapterNum}</button>
+              ${
+                r.victory && nextCh
+                  ? `<button class="btn-primary" data-play-chron="${nextCh.id}">Next: Ch.${nextCh.chapterNum} ➔</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   private renderRaidModal(): string {
@@ -1042,6 +1417,43 @@ export class UIController {
           soundEngine.play('select');
           this.activeModal = 'raid';
           this.render();
+        } else if (act === 'open-chronicles') {
+          soundEngine.play('select');
+          this.activeModal = 'chronicles_map';
+          this.render();
+        } else if (act === 'chron-exit') {
+          soundEngine.play('select');
+          this.exitChroniclesToCamp();
+        } else if (act === 'chron-retry') {
+          if (this.activeChronChapter) {
+            this.enterChroniclesChapter(this.activeChronChapter);
+          }
+        } else if (act === 'chron-reset-puzzle') {
+          this.getChronScene()?.resetPuzzle();
+        } else if (act === 'chron-atk') {
+          this.getChronScene()?.triggerAttack();
+        } else if (act === 'chron-dash') {
+          this.getChronScene()?.triggerDash();
+        } else if (act === 'chron-interact') {
+          this.getChronScene()?.triggerInteract();
+        } else if (act === 'chron-ult') {
+          this.getChronScene()?.triggerUltimate();
+        } else if (act === 'chron-next-dialogue') {
+          soundEngine.play('select');
+          if (!this.activeDialogue) return;
+          if (this.activeDialogue.idx + 1 < this.activeDialogue.lines.length) {
+            this.activeDialogue.idx += 1;
+            this.render();
+          } else {
+            const src = this.activeDialogue.source;
+            this.activeDialogue = null;
+            if (src === 'outro') {
+              this.activeModal = 'chronicles_result';
+            } else {
+              this.getChronScene()?.resumeFromDialogue();
+            }
+            this.render();
+          }
         } else if (act === 'start-boss-raid') {
           this.activeModal = null;
           this.getScene()?.startBossRaid(this.save, this.save.selectedRaidBoss || 'enemy_colossus');
@@ -1260,6 +1672,48 @@ export class UIController {
           this.lastPulls = res;
           this.render();
         }
+      });
+    });
+
+    // Chronicles chapter picker
+    this.root.querySelectorAll('[data-play-chron]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const chId = el.getAttribute('data-play-chron');
+        if (!chId) return;
+        const ch = NUSANTARA_CHAPTERS.find((c) => c.id === chId);
+        if (ch) {
+          soundEngine.play('select');
+          this.enterChroniclesChapter(ch);
+        }
+      });
+    });
+
+    // Chronicles tag-switch party
+    this.root.querySelectorAll('[data-chron-switch]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.getAttribute('data-chron-switch'));
+        this.getChronScene()?.switchActiveHero(idx);
+      });
+    });
+
+    // Chronicles branching dialogue choices
+    this.root.querySelectorAll('[data-chron-choice]').forEach((el) => {
+      el.addEventListener('click', () => {
+        if (!this.activeDialogue) return;
+        const line = this.activeDialogue.lines[this.activeDialogue.idx];
+        const ci = Number(el.getAttribute('data-chron-choice'));
+        const choice = line?.choices?.[ci];
+        if (!choice) return;
+        soundEngine.play('buff');
+        this.save.moralChoices = { ...this.save.moralChoices, [choice.choiceKey]: choice.choiceValue };
+        if (choice.bonusGold) this.save.gold += choice.bonusGold;
+        persistSave(this.save);
+        this.activeDialogue = {
+          lines: [{ speaker: 'Gajah Mada', spriteKey: 'cmd_nusantara', text: choice.replyText }],
+          idx: 0,
+          source: 'choice_reply',
+        };
+        this.render();
       });
     });
 

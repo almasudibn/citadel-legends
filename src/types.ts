@@ -116,6 +116,10 @@ export interface SaveState {
   totalBattlesWon: number;
   raidBestDamage: number;
   selectedRaidBoss: 'enemy_colossus' | 'enemy_wyvern';
+  chroniclesCleared: Record<string, number>; // e.g. { nusantara: 3 }
+  loreTabletsFound: string[];
+  relicsUnlocked: string[];
+  moralChoices: Record<string, string>;
 }
 
 export interface BattleHeroSnapshot {

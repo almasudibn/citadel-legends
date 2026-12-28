@@ -99,7 +99,7 @@ export class BootScene extends Phaser.Scene {
     });
 
     // Load all hero & enemy animated sheets (512x384 -> 128x128 frames, 4x3 grid)
-    const sheetKeys = new Set<string>();
+    const sheetKeys = new Set<string>(['hoplite_nusantara', 'royal_bodyguard_nusantara']);
     for (const h of HERO_DEFS) sheetKeys.add(h.spriteKey);
     for (const e of ENEMY_DEFS) sheetKeys.add(e.spriteKey);
 
@@ -136,7 +136,7 @@ export class BootScene extends Phaser.Scene {
 
   public create(): void {
     // Register character animations (Row 0 = Idle, Row 1 = Attack, Row 2 = Victory)
-    const sheetKeys = new Set<string>();
+    const sheetKeys = new Set<string>(['hoplite_nusantara', 'royal_bodyguard_nusantara']);
     for (const h of HERO_DEFS) sheetKeys.add(h.spriteKey);
     for (const e of ENEMY_DEFS) sheetKeys.add(e.spriteKey);
 

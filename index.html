@@ -689,6 +689,144 @@
       text-overflow: ellipsis;
     }
 
+    /* CHRONICLES EXPLORATION HUD */
+    .chron-party-col {
+      position: fixed;
+      top: 62px;
+      left: max(12px, env(safe-area-inset-left));
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: auto;
+      z-index: 30;
+    }
+    .chron-member-pill {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      width: 148px;
+      padding: 4px 8px 4px 5px;
+      background: rgba(20, 15, 11, 0.9);
+      border: 1.5px solid #6b5230;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .chron-member-pill.active {
+      border-color: #ffd54f;
+      box-shadow: 0 0 12px rgba(255, 213, 79, 0.45);
+    }
+    .chron-member-pill.dead { opacity: 0.4; filter: grayscale(1); }
+    .chron-member-pill img { width: 32px; height: 32px; object-fit: contain; }
+
+    .chron-controls-bottom {
+      pointer-events: none;
+      position: fixed;
+      inset: 0;
+      z-index: 30;
+    }
+    .joy-base {
+      pointer-events: auto;
+      position: fixed;
+      left: max(24px, env(safe-area-inset-left));
+      bottom: 22px;
+      width: 124px;
+      height: 124px;
+      border-radius: 50%;
+      background: rgba(20, 15, 11, 0.52);
+      border: 2px solid rgba(245, 210, 122, 0.45);
+      touch-action: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .joy-knob {
+      width: 48px;
+      height: 48px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #ffe49c, #b36b19);
+      border: 2px solid #fff6d6;
+      pointer-events: none;
+      transform: translate(0px, 0px);
+    }
+    .chron-action-pad {
+      pointer-events: auto;
+      position: fixed;
+      right: max(22px, env(safe-area-inset-right));
+      bottom: 22px;
+      display: grid;
+      grid-template-columns: repeat(2, 68px);
+      gap: 10px;
+    }
+    .act-circle {
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      border: 2px solid var(--gold);
+      background: radial-gradient(circle at 30% 30%, #3d2d1d, #1a120b);
+      color: var(--text-main);
+      font-size: 11px;
+      font-weight: 800;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
+    }
+    .act-circle:active { transform: scale(0.92); }
+    .act-circle.atk { border-color: #ff7b72; background: radial-gradient(circle at 30% 30%, #6b2520, #290e0c); }
+    .act-circle.ult-ready {
+      border-color: #ffe49c;
+      background: radial-gradient(circle at 30% 30%, #e5a93c, #7a450b);
+      color: #1a1108;
+      animation: ultPulse 0.8s infinite alternate;
+    }
+
+    /* 16-BIT RPG DIALOGUE BOX */
+    .rpg-dialogue-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(8, 6, 4, 0.58);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 18px;
+      z-index: 90;
+      pointer-events: auto;
+    }
+    .rpg-dialogue-box {
+      width: min(820px, 95vw);
+      background: linear-gradient(180deg, rgba(32, 24, 17, 0.97) 0%, rgba(18, 13, 9, 0.98) 100%);
+      border: 2.5px solid var(--gold);
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.85);
+    }
+    .rpg-dialogue-box img {
+      width: 78px;
+      height: 78px;
+      object-fit: contain;
+      background: rgba(0, 0, 0, 0.4);
+      border: 1.5px solid rgba(245, 210, 122, 0.45);
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+    .rpg-speaker {
+      font-family: Georgia, serif;
+      font-size: 16px;
+      font-weight: 900;
+      color: var(--gold);
+      margin-bottom: 4px;
+    }
+    .rpg-text {
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--text-main);
+    }
+
     @media (max-width: 960px) {
       .top-bar { padding: 5px 8px; gap: 6px; }
       .brand-pill { display: none; }

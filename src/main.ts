@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { soundEngine } from './audio';
 import { BattleScene } from './scenes/BattleScene';
 import { BootScene } from './scenes/BootScene';
+import { ChroniclesScene } from './scenes/ChroniclesScene';
 import { loadSave } from './state';
 import { UIController } from './ui';
 
@@ -23,10 +24,11 @@ const config: Phaser.Types.Core.GameConfig = {
     mode: Phaser.Scale.FIT,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [BootScene, BattleScene],
+  scene: [BootScene, BattleScene, ChroniclesScene],
 };
 
-new Phaser.Game(config);
+const game = new Phaser.Game(config);
+(window as unknown as { __phaserGame?: Phaser.Game }).__phaserGame = game;
 
 window.addEventListener('citadel:scene-ready', () => {
   const scene = (window as unknown as { __battleScene?: BattleScene }).__battleScene;

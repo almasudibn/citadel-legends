@@ -47,6 +47,10 @@ export function createInitialSave(): SaveState {
     totalBattlesWon: 0,
     raidBestDamage: 0,
     selectedRaidBoss: 'enemy_colossus',
+    chroniclesCleared: { nusantara: 0, greece: 0, persia: 0, egypt: 0, rome: 0 },
+    loreTabletsFound: [],
+    relicsUnlocked: [],
+    moralChoices: {},
   };
 }
 
