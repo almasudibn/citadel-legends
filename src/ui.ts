@@ -1,5 +1,7 @@
 import { soundEngine } from './audio';
+import { GREECE_CHAPTERS } from './data/chronicles/greece';
 import { NUSANTARA_CHAPTERS } from './data/chronicles/nusantara';
+import { PERSIA_CHAPTERS } from './data/chronicles/persia';
 import type { ChronicleChapterDef, ChronicleRunResult, DialogueLine } from './data/chronicles/types';
 import {
   FACTION_INFO,
@@ -78,11 +80,16 @@ export class UIController {
 
   // Chronicles Mode state
   private inChronicles = false;
+  private selectedChronSaga: 'nusantara' | 'greece' | 'persia' = 'nusantara';
   private chronHud: {
     chapterNum: number;
     title: string;
     objective: string;
     hasPuzzle: boolean;
+    hasFrost?: boolean;
+    frostLevel?: number;
+    hasSandstorm?: boolean;
+    activeTowers?: number;
     activeHeroIdx: number;
     party: Array<{ idx: number; name: string; spriteKey: string; hp: number; maxHp: number; energy: number; alive: boolean }>;
   } | null = null;
@@ -567,14 +574,21 @@ export class UIController {
     const activeHero = hud?.party[hud.activeHeroIdx];
     const ultReady = Boolean(activeHero && activeHero.alive && activeHero.energy >= 100);
 
+    const hazardBadge = hud?.hasFrost
+      ? `<span id="chron-hazard-pill" class="res-pill" style="border-color:${(hud.frostLevel || 0) >= 60 ? '#ff6b6b' : '#81ecec'};color:${(hud.frostLevel || 0) >= 60 ? '#ff9c94' : '#81ecec'}">❄️ Frost ${hud.frostLevel || 0}%</span>`
+      : hud?.hasSandstorm
+        ? `<span id="chron-hazard-pill" class="res-pill" style="border-color:#ffd54f;color:#ffd54f">🌪️ Sandstorm${hud.activeTowers ? ` • 👁️ ${hud.activeTowers}` : ''}</span>`
+        : '';
+
     const topBar = `
       <div class="top-bar">
         <div class="top-group">
           <div class="brand-pill" style="border-color:#52f294;color:#8bf5b5">🧭 CHRONICLES • Ch.${ch?.chapterNum || 1}</div>
           <div style="font-size:12px;font-weight:700;color:#f5d27a">${ch?.title || ''}</div>
-          <div style="font-size:11px;color:#d5c5a8;max-width:460px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${hud?.objective || ch?.objectiveText || ''}</div>
+          <div style="font-size:11px;color:#d5c5a8;max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${hud?.objective || ch?.objectiveText || ''}</div>
         </div>
         <div class="top-group">
+          ${hazardBadge}
           ${hud?.hasPuzzle ? `<button class="icon-btn" data-action="chron-reset-puzzle">↺ Reset Puzzle</button>` : ''}
           <button class="icon-btn" style="border-color:#e05347;color:#ff9c94" data-action="chron-exit">✕ Exit</button>
         </div>
@@ -650,6 +664,15 @@ export class UIController {
     const activeHero = hud.party[hud.activeHeroIdx];
     if (ultBtn && activeHero) {
       ultBtn.classList.toggle('ult-ready', activeHero.alive && activeHero.energy >= 100);
+    }
+    const hazEl = this.root.querySelector('#chron-hazard-pill') as HTMLElement | null;
+    if (hazEl && hud.hasFrost) {
+      const fl = hud.frostLevel || 0;
+      hazEl.textContent = `❄️ Frost ${fl}%`;
+      hazEl.style.color = fl >= 60 ? '#ff9c94' : '#81ecec';
+      hazEl.style.borderColor = fl >= 60 ? '#ff6b6b' : '#81ecec';
+    } else if (hazEl && hud.hasSandstorm) {
+      hazEl.textContent = `🌪️ Sandstorm${hud.activeTowers ? ` • 👁️ ${hud.activeTowers}` : ''}`;
     }
   }
 
@@ -773,13 +796,39 @@ export class UIController {
     `;
   }
 
+  private getAllChroniclesChapters(): ChronicleChapterDef[] {
+    return [...NUSANTARA_CHAPTERS, ...GREECE_CHAPTERS, ...PERSIA_CHAPTERS];
+  }
+
+  private getChaptersForSaga(saga: 'nusantara' | 'greece' | 'persia'): ChronicleChapterDef[] {
+    if (saga === 'greece') return GREECE_CHAPTERS;
+    if (saga === 'persia') return PERSIA_CHAPTERS;
+    return NUSANTARA_CHAPTERS;
+  }
+
   private renderChroniclesMapModal(): string {
     const clearedNus = this.save.chroniclesCleared?.nusantara || 0;
-    const chapterCards = NUSANTARA_CHAPTERS.map((ch) => {
-      const unlocked = ch.chapterNum <= clearedNus + 1;
-      const cleared = ch.chapterNum <= clearedNus;
-      return `
-        <div class="roster-card ${ch.mustDefeatBoss ? 'Legendary' : ''} ${!unlocked ? '' : ''}" style="opacity:${unlocked ? 1 : 0.45};cursor:${unlocked ? 'pointer' : 'not-allowed'}" data-play-chron="${unlocked ? ch.id : ''}">
+    const clearedGrk = this.save.chroniclesCleared?.greece || 0;
+    const clearedPer = this.save.chroniclesCleared?.persia || 0;
+    const activeSaga = this.selectedChronSaga;
+    const clearedActive = this.save.chroniclesCleared?.[activeSaga] || 0;
+    const chapters = this.getChaptersForSaga(activeSaga);
+
+    const sagaDesc: Record<'nusantara' | 'greece' | 'persia', string> = {
+      nusantara:
+        '<strong>Saga 1 — Sumpah di Bawah Gerhana Wilwatikta (20 Chapter):</strong> Gerilya, Kabut Rimba, Rawa Racun, Sokoban Barel, Urutan Rune, & 4 Totem Boss!',
+      greece:
+        '<strong>Saga 2 — Badai Beku di Puncak Olympia (20 Chapter):</strong> Frost Meter (berteduh di Api Unggun 🔥), Barel Meluncur di Lantai Es, & Dread Wyvern!',
+      persia:
+        '<strong>Saga 3 — Bayangan Pasir Persepolis (20 Chapter):</strong> Menara Pengintai Stealth (hindari sorot lampu / hancurkan dari belakang!), Badai Pasir, Dinding Ilusi, & Siege Warlord!',
+    };
+
+    const chapterCards = chapters
+      .map((ch) => {
+        const unlocked = ch.chapterNum <= clearedActive + 1;
+        const cleared = ch.chapterNum <= clearedActive;
+        return `
+        <div class="roster-card ${ch.mustDefeatBoss ? 'Legendary' : ''}" style="opacity:${unlocked ? 1 : 0.45};cursor:${unlocked ? 'pointer' : 'not-allowed'}" data-play-chron="${unlocked ? ch.id : ''}">
           <div style="display:flex;justify-content:space-between;align-items:center">
             <strong style="color:#f5d27a;font-size:12px">Ch.${ch.chapterNum}: ${ch.title}</strong>
             <span style="font-size:11px">${!unlocked ? '🔒' : cleared ? '✅' : ch.mustDefeatBoss ? '👑' : '▶'}</span>
@@ -788,25 +837,26 @@ export class UIController {
           <div style="font-size:10px;color:#ffd54f">🪙 ${ch.rewardGold} • 💎 ${ch.rewardGems} • ✨ ${ch.rewardShards}</div>
         </div>
       `;
-    }).join('');
+      })
+      .join('');
 
     return `
       <div class="modal-backdrop">
         <div class="modal-card">
           <div class="modal-header">
-            <h2>🧭 Citadel Chronicles — 5 Faction Sagas (Lore: ${this.save.loreTabletsFound.length} Tablets • Relics: ${this.save.relicsUnlocked.length})</h2>
+            <h2>🧭 Citadel Chronicles — 60 Playable Chapters (Lore: ${this.save.loreTabletsFound.length} • Relics: ${this.save.relicsUnlocked.length})</h2>
             <button class="modal-close" data-action="close-modal">✕ Close</button>
           </div>
           <div class="modal-body">
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">
-              <span class="pill-btn active">🐉 Nusantara (${clearedNus}/20)</span>
-              <span class="pill-btn" style="opacity:0.55">🛡️ Greece — Blizzard & Frost (Milestone 2)</span>
-              <span class="pill-btn" style="opacity:0.55">🌙 Persia — Stealth & Sandstorm (Milestone 2)</span>
-              <span class="pill-btn" style="opacity:0.55">☀️ Egypt — Curse & Undead (Milestone 3)</span>
-              <span class="pill-btn" style="opacity:0.55">🏛️ Rome — Total Siege (Milestone 3)</span>
+              <button class="pill-btn ${activeSaga === 'nusantara' ? 'active' : ''}" data-chron-saga="nusantara">🐉 Nusantara (${clearedNus}/20)</button>
+              <button class="pill-btn ${activeSaga === 'greece' ? 'active' : ''}" data-chron-saga="greece">🛡️ Greece (${clearedGrk}/20)</button>
+              <button class="pill-btn ${activeSaga === 'persia' ? 'active' : ''}" data-chron-saga="persia">🌙 Persia (${clearedPer}/20)</button>
+              <span class="pill-btn" style="opacity:0.5;cursor:default">☀️ Egypt (Milestone 3)</span>
+              <span class="pill-btn" style="opacity:0.5;cursor:default">🏛️ Rome (Milestone 3)</span>
             </div>
             <div style="font-size:12px;color:#d5c5a8;margin-bottom:10px">
-              <strong>Saga 1 — Sumpah di Bawah Gerhana Wilwatikta:</strong> Jelajahi 20 Chapter dengan puzzle Sokoban Barel, Urutan Rune, Kabut Rimba, Rawa Racun, & 4 Totem Boss! Kontrol: Joystick / WASD + Attack (Space) + Dash (Shift) + Interact (E) + Ult (Q).
+              ${sagaDesc[activeSaga]}
             </div>
             <div class="grid-cards">${chapterCards}</div>
           </div>
@@ -818,7 +868,9 @@ export class UIController {
   private renderChroniclesResultModal(): string {
     const r = this.lastChronResult;
     if (!r) return '';
-    const nextCh = NUSANTARA_CHAPTERS.find((c) => c.chapterNum === r.chapterNum + 1);
+    const nextCh = this.getAllChroniclesChapters().find(
+      (c) => c.faction === r.faction && c.chapterNum === r.chapterNum + 1
+    );
     return `
       <div class="modal-backdrop">
         <div class="modal-card" style="width:min(520px, 94vw)">
@@ -1736,12 +1788,21 @@ export class UIController {
       });
     });
 
+    // Chronicles saga switcher
+    this.root.querySelectorAll('[data-chron-saga]').forEach((el) => {
+      el.addEventListener('click', () => {
+        soundEngine.play('select');
+        this.selectedChronSaga = el.getAttribute('data-chron-saga') as 'nusantara' | 'greece' | 'persia';
+        this.render();
+      });
+    });
+
     // Chronicles chapter picker
     this.root.querySelectorAll('[data-play-chron]').forEach((el) => {
       el.addEventListener('click', () => {
         const chId = el.getAttribute('data-play-chron');
         if (!chId) return;
-        const ch = NUSANTARA_CHAPTERS.find((c) => c.id === chId);
+        const ch = this.getAllChroniclesChapters().find((c) => c.id === chId);
         if (ch) {
           soundEngine.play('select');
           this.enterChroniclesChapter(ch);

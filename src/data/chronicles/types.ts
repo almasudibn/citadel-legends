@@ -20,8 +20,24 @@ export interface ChronicleWall {
   y: number;
   w: number;
   h: number;
-  kind: 'forest' | 'stone' | 'water' | 'barricade';
+  kind: 'forest' | 'stone' | 'water' | 'barricade' | 'illusion';
   destructible?: boolean;
+}
+
+export interface ChronicleCampfire {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+export interface ChronicleWatchtower {
+  id: string;
+  x: number;
+  y: number;
+  hp: number;
+  visionRange: number;
+  sweepSpeed: number; // rad/s
+  startAngle?: number;
 }
 
 export interface ChronicleTablet {
@@ -121,6 +137,11 @@ export interface ChronicleChapterDef {
   goalPoint: { x: number; y: number; label: string };
   mustDefeatBoss?: boolean;
   fogRadius?: number; // If set, applies jungle fog of war around player!
+  frostRate?: number; // Greece: Frost % gained per second outside campfires
+  iceSlippery?: boolean; // Greece: Barrels slide farther on ice
+  sandstormPushX?: number; // Persia: Sandstorm wind push px/s
+  campfires?: ChronicleCampfire[];
+  watchtowers?: ChronicleWatchtower[];
   objectiveText: string;
   introDialogue: DialogueLine[];
   outroDialogue: DialogueLine[];

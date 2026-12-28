@@ -72,11 +72,33 @@ interface FieldWall {
   y: number;
   w: number;
   h: number;
-  kind: 'forest' | 'stone' | 'water' | 'barricade';
+  kind: 'forest' | 'stone' | 'water' | 'barricade' | 'illusion';
   destructible: boolean;
   hp: number;
   destroyed: boolean;
   obj: Phaser.GameObjects.Container;
+}
+
+interface FieldCampfire {
+  x: number;
+  y: number;
+  radius: number;
+}
+
+interface FieldWatchtower {
+  id: string;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  visionRange: number;
+  sweepSpeed: number;
+  angle: number;
+  alarmCdMs: number;
+  alive: boolean;
+  container: Phaser.GameObjects.Container;
+  hpFill: Phaser.GameObjects.Rectangle;
+  coneGfx: Phaser.GameObjects.Graphics;
 }
 
 interface FieldBarrel {
@@ -190,7 +212,11 @@ export class ChroniclesScene extends Phaser.Scene {
   private totems: FieldTotem[] = [];
   private traps: FieldTrap[] = [];
   private allies: FieldAlly[] = [];
+  private campfires: FieldCampfire[] = [];
+  private watchtowers: FieldWatchtower[] = [];
   private sequenceProgress: string[] = [];
+  private frostLevel = 0; // 0..100
+  private frostTickMs = 0;
 
   private worldGroup!: Phaser.GameObjects.Group;
   private fxGroup!: Phaser.GameObjects.Group;
@@ -250,6 +276,8 @@ export class ChroniclesScene extends Phaser.Scene {
     this.pausedForDialogue = chapter.introDialogue.length > 0;
     this.elapsedMs = 0;
     this.poisonTickMs = 0;
+    this.frostLevel = 0;
+    this.frostTickMs = 0;
     this.chestsLooted = 0;
     this.tabletsRead = 0;
     this.bonusGold = 0;
@@ -468,6 +496,8 @@ export class ChroniclesScene extends Phaser.Scene {
     this.totems = [];
     this.traps = [];
     this.allies = [];
+    this.campfires = [];
+    this.watchtowers = [];
   }
 
   private buildWorld(save: SaveState, ch: ChronicleChapterDef): void {
@@ -514,10 +544,16 @@ export class ChroniclesScene extends Phaser.Scene {
             ? 0x264d2b
             : w.kind === 'barricade'
               ? 0x6b4423
-              : 0x3b3530;
-      const stroke = w.kind === 'barricade' ? 0xf5d27a : 0x1a1410;
-      const rect = this.add.rectangle(0, 0, w.w, w.h, fill, 0.92).setStrokeStyle(3, stroke, 0.85);
+              : w.kind === 'illusion'
+                ? 0x6c3483
+                : 0x3b3530;
+      const stroke = w.kind === 'barricade' ? 0xf5d27a : w.kind === 'illusion' ? 0xd69eff : 0x1a1410;
+      const rect = this.add.rectangle(0, 0, w.w, w.h, fill, w.kind === 'illusion' ? 0.44 : 0.92).setStrokeStyle(3, stroke, 0.85);
       cont.add(rect);
+      if (w.kind === 'illusion') {
+        const shimmer = this.add.text(0, 0, '✨', { fontSize: '20px' }).setOrigin(0.5);
+        cont.add(shimmer);
+      }
       const propKey =
         w.kind === 'forest'
           ? 'forest_tile'
@@ -623,6 +659,50 @@ export class ChroniclesScene extends Phaser.Scene {
       const sp = this.add.image(chest.x, chest.y, 'relic_chest').setScale(0.44).setDepth(14);
       this.worldGroup.add(sp);
       this.chests.push({ ...chest, isTrap: Boolean(chest.isTrap), opened: false, sprite: sp });
+    }
+
+    // Greece Campfires (Warmth safe zones)
+    for (const cf of ch.campfires || []) {
+      const glow = this.add
+        .circle(cf.x, cf.y, cf.radius, 0xff9f43, 0.16)
+        .setStrokeStyle(2, 0xffbe76, 0.6)
+        .setDepth(4);
+      const fireIcon = this.add.text(cf.x, cf.y, '🔥', { fontSize: '26px' }).setOrigin(0.5).setDepth(11);
+      this.worldGroup.add(glow);
+      this.worldGroup.add(fireIcon);
+      this.campfires.push({ ...cf });
+    }
+
+    // Persia Stealth Watchtowers (Rotating Vision Cones)
+    for (const wt of ch.watchtowers || []) {
+      const coneGfx = this.add.graphics().setDepth(9);
+      this.worldGroup.add(coneGfx);
+      const cont = this.add.container(wt.x, wt.y).setDepth(26);
+      const img = this.textures.exists('watchtower_lv3')
+        ? this.add.image(0, 0, 'watchtower_lv3').setScale(0.46)
+        : this.add.circle(0, 0, 26, 0x8e6b35);
+      const bg = this.add.rectangle(0, -44, 54, 7, 0x100d0a, 0.9);
+      const fill = this.add.rectangle(-26, -44, 52, 5, 0xff6b6b).setOrigin(0, 0.5);
+      const lbl = this.add
+        .text(0, -56, '👁️ TOWER', { fontSize: '10px', fontStyle: 'bold', color: '#ff9c94', stroke: '#000', strokeThickness: 3 })
+        .setOrigin(0.5);
+      cont.add([img, bg, fill, lbl]);
+      this.worldGroup.add(cont);
+      this.watchtowers.push({
+        id: wt.id,
+        x: wt.x,
+        y: wt.y,
+        hp: wt.hp,
+        maxHp: wt.hp,
+        visionRange: wt.visionRange,
+        sweepSpeed: wt.sweepSpeed,
+        angle: wt.startAngle || 0,
+        alarmCdMs: 0,
+        alive: true,
+        container: cont,
+        hpFill: fill,
+        coneGfx,
+      });
     }
 
     // Boss Energy Totems
@@ -861,13 +941,19 @@ export class ChroniclesScene extends Phaser.Scene {
 
     let stepX = 0;
     let stepY = 0;
+    const chillMult = this.frostLevel >= 60 ? 0.72 : 1.0;
     if (leader.dashTimeMs > 0) {
       leader.dashTimeMs -= dt;
       stepX = (leader.dashVx * dt) / 1000;
       stepY = (leader.dashVy * dt) / 1000;
     } else if (mag > 0.08) {
-      stepX = (mx * leader.moveSpeed * dt) / 1000;
-      stepY = (my * leader.moveSpeed * dt) / 1000;
+      stepX = (mx * leader.moveSpeed * chillMult * dt) / 1000;
+      stepY = (my * leader.moveSpeed * chillMult * dt) / 1000;
+    }
+
+    // Persia Dynamic Sandstorm wind drift
+    if (this.chapter.sandstormPushX && leader.dashTimeMs <= 0) {
+      stepX += (this.chapter.sandstormPushX * dt) / 1000;
     }
 
     if (stepX !== 0 || stepY !== 0) {
@@ -1021,6 +1107,63 @@ export class ChroniclesScene extends Phaser.Scene {
       }
     }
 
+    // 6b. Greece Frost Meter & Campfire Warmth
+    if (this.chapter.frostRate && this.chapter.frostRate > 0) {
+      const nearFire = this.campfires.some(
+        (cf) => Phaser.Math.Distance.Between(leader.x, leader.y, cf.x, cf.y) <= cf.radius
+      );
+      if (nearFire) {
+        this.frostLevel = Math.max(0, this.frostLevel - 38 * (dt / 1000));
+        if (leader.hp < leader.maxHp) {
+          leader.hp = Math.min(leader.maxHp, leader.hp + leader.maxHp * 0.03 * (dt / 1000));
+          this.updatePartyBar(leader);
+        }
+      } else {
+        this.frostLevel = Math.min(100, this.frostLevel + this.chapter.frostRate * (dt / 1000));
+      }
+      if (this.frostLevel >= 100) {
+        this.frostTickMs += dt;
+        if (this.frostTickMs >= 1000) {
+          this.frostTickMs = 0;
+          this.damagePartyMember(leader, Math.round(leader.maxHp * 0.06), false);
+          this.spawnFloatingText(leader.x, leader.y - 54, '❄️ FROZEN!', '#81ecec', 14);
+        }
+      }
+    }
+
+    // 6c. Persia Watchtower Sweeping Vision Cones & Stealth Alarm
+    for (const wt of this.watchtowers) {
+      if (!wt.alive) continue;
+      wt.angle += wt.sweepSpeed * (dt / 1000);
+      if (wt.alarmCdMs > 0) wt.alarmCdMs -= dt;
+
+      wt.coneGfx.clear();
+      const coneSpread = 0.38;
+      wt.coneGfx.fillStyle(wt.alarmCdMs > 3000 ? 0xff4757 : 0xffd54f, wt.alarmCdMs > 3000 ? 0.34 : 0.18);
+      wt.coneGfx.beginPath();
+      wt.coneGfx.moveTo(wt.x, wt.y);
+      wt.coneGfx.arc(wt.x, wt.y, wt.visionRange, wt.angle - coneSpread, wt.angle + coneSpread, false);
+      wt.coneGfx.closePath();
+      wt.coneGfx.fillPath();
+
+      // Detect leader inside vision cone (dashing passes unseen!)
+      if (wt.alarmCdMs <= 0 && leader.invulnMs <= 0) {
+        const d = Phaser.Math.Distance.Between(wt.x, wt.y, leader.x, leader.y);
+        if (d <= wt.visionRange) {
+          const angToLeader = Phaser.Math.Angle.Between(wt.x, wt.y, leader.x, leader.y);
+          const diff = Math.abs(Phaser.Math.Angle.Wrap(angToLeader - wt.angle));
+          if (diff <= coneSpread) {
+            wt.alarmCdMs = 5500;
+            soundEngine.play('boss_horn');
+            haptics.heavy();
+            this.cameras.main.shake(180, 0.006);
+            this.spawnFloatingText(wt.x, wt.y - 60, '🚨 ALARM! AMBUSH!', '#ff5e57', 17);
+            this.spawnDynamicEnemy('enemy_assassin', (this.chapter.chapterNum || 1) + 1, wt.x + 65, wt.y + 40);
+          }
+        }
+      }
+    }
+
     // 7. Fog of War redraw around leader
     if (this.fogGraphics && this.chapter.fogRadius) {
       this.fogGraphics.clear();
@@ -1055,12 +1198,13 @@ export class ChroniclesScene extends Phaser.Scene {
     const nx = Phaser.Math.Clamp(unit.x + dx, 48, this.chapter.mapWidth - 48);
     const ny = Phaser.Math.Clamp(unit.y + dy, 48, this.chapter.mapHeight - 48);
 
-    // Sokoban barrel push check
+    // Sokoban barrel push check (slides farther on Greece ice!)
     if (canPushBarrels) {
+      const slideMult = this.chapter.iceSlippery ? 2.15 : 1.15;
       for (const b of this.barrels) {
         if (Phaser.Math.Distance.Between(nx, ny, b.x, b.y) < 42) {
-          const bnx = Phaser.Math.Clamp(b.x + dx * 1.15, 64, this.chapter.mapWidth - 64);
-          const bny = Phaser.Math.Clamp(b.y + dy * 1.15, 64, this.chapter.mapHeight - 64);
+          const bnx = Phaser.Math.Clamp(b.x + dx * slideMult, 64, this.chapter.mapWidth - 64);
+          const bny = Phaser.Math.Clamp(b.y + dy * slideMult, 64, this.chapter.mapHeight - 64);
           if (!this.isBlocked(bnx, bny, 24)) {
             b.x = bnx;
             b.y = bny;
@@ -1080,7 +1224,7 @@ export class ChroniclesScene extends Phaser.Scene {
 
   private isBlocked(x: number, y: number, r: number): boolean {
     for (const w of this.walls) {
-      if (w.destroyed) continue;
+      if (w.destroyed || w.kind === 'illusion') continue;
       if (x + r > w.x && x - r < w.x + w.w && y + r > w.y && y - r < w.y + w.h) {
         return true;
       }
@@ -1124,7 +1268,7 @@ export class ChroniclesScene extends Phaser.Scene {
       }
     }
 
-    // 2. Attack nearby Boss Totem
+    // 2. Attack nearby Boss Totem or Persia Watchtower
     for (const tot of this.totems) {
       if (tot.alive && Phaser.Math.Distance.Between(hero.x, hero.y, tot.x, tot.y) <= hero.range + 30) {
         hero.sprite.setFlipX(tot.x < hero.x);
@@ -1132,6 +1276,27 @@ export class ChroniclesScene extends Phaser.Scene {
         soundEngine.play('sword_clash');
         this.damageTotem(tot, hero.atk);
         this.spawnVfx(tot.x, tot.y, hero.hitVfx, 0.78);
+        return;
+      }
+    }
+    for (const wt of this.watchtowers) {
+      if (wt.alive && Phaser.Math.Distance.Between(hero.x, hero.y, wt.x, wt.y) <= hero.range + 36) {
+        hero.sprite.setFlipX(wt.x < hero.x);
+        hero.energy = Math.min(100, hero.energy + 18);
+        wt.hp = Math.max(0, wt.hp - hero.atk);
+        wt.hpFill.width = Math.max(0, 52 * (wt.hp / wt.maxHp));
+        soundEngine.play('sword_clash');
+        this.spawnVfx(wt.x, wt.y, hero.hitVfx, 0.8);
+        this.spawnFloatingText(wt.x, wt.y - 46, `${hero.atk}`, '#ffd54f', 15);
+        if (wt.hp <= 0) {
+          wt.alive = false;
+          wt.coneGfx.clear();
+          wt.coneGfx.destroy();
+          wt.container.destroy();
+          soundEngine.play('catapult_explosion');
+          this.spawnVfx(wt.x, wt.y, 'fx_explosion', 1.0);
+          this.spawnFloatingText(wt.x, wt.y - 52, '💥 TOWER DESTROYED!', '#52f294', 16);
+        }
         return;
       }
     }
@@ -1384,6 +1549,10 @@ export class ChroniclesScene extends Phaser.Scene {
           title: ch?.title || '',
           objective: ch?.objectiveText || '',
           hasPuzzle: Boolean(ch && (ch.barrels.length > 0 || ch.switches.length > 0)),
+          hasFrost: Boolean(ch && ch.frostRate && ch.frostRate > 0),
+          frostLevel: Math.round(this.frostLevel),
+          hasSandstorm: Boolean(ch && ch.sandstormPushX),
+          activeTowers: this.watchtowers.filter((w) => w.alive).length,
           activeHeroIdx: this.activeHeroIdx,
           party: this.party.map((m) => ({
             idx: m.idx,
