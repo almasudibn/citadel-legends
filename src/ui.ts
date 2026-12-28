@@ -17,8 +17,10 @@ import {
   ascendHeroStar,
   autoBuildBestSquad,
   claimAfkRewards,
+  exportSaveCode,
   getAfkRewards,
   getSquadPower,
+  importSaveCode,
   levelUpHero,
   levelUpHeroMulti,
   performSummon,
@@ -35,6 +37,7 @@ type ActiveModal =
   | 'tavern'
   | 'stages'
   | 'raid'
+  | 'backup'
   | 'chronicles_map'
   | 'chronicles_result'
   | 'result';
@@ -391,6 +394,9 @@ export class UIController {
           <div class="res-pill">🪙 <span style="color:#ffd54f">${this.save.gold.toLocaleString()}</span></div>
           <div class="res-pill">💎 <span style="color:#70d6ff">${this.save.gems.toLocaleString()}</span></div>
           <div class="res-pill">✨ <span style="color:#d69eff">${this.save.shards.toLocaleString()}</span></div>
+          <button class="icon-btn" data-action="open-backup" title="Backup / Restore Save Data">
+            💾
+          </button>
           <button class="icon-btn" data-action="toggle-audio" title="Toggle Music & SFX">
             ${this.save.musicEnabled ? '🔊' : '🔇'}
           </button>
@@ -730,10 +736,41 @@ export class UIController {
     if (this.activeModal === 'tavern') return this.renderTavernModal();
     if (this.activeModal === 'stages') return this.renderStagesModal();
     if (this.activeModal === 'raid') return this.renderRaidModal();
+    if (this.activeModal === 'backup') return this.renderBackupModal();
     if (this.activeModal === 'chronicles_map') return this.renderChroniclesMapModal();
     if (this.activeModal === 'chronicles_result') return this.renderChroniclesResultModal();
     if (this.activeModal === 'result') return this.renderResultModal();
     return '';
+  }
+
+  private renderBackupModal(): string {
+    const code = exportSaveCode(this.save);
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card" style="width:min(620px, 94vw)">
+          <div class="modal-header">
+            <h2>💾 Save Data Backup & Restore</h2>
+            <button class="modal-close" data-action="close-modal">✕ Close</button>
+          </div>
+          <div class="modal-body">
+            <div style="font-size:12px;color:#d5c5a8;margin-bottom:8px">
+              <strong>1. Export Save Code:</strong> Salin kode ini untuk backup atau pindah HP. (Update APK v2.0+ selanjutnya otomatis menimpa tanpa menghapus data!)
+            </div>
+            <textarea id="export-save-box" readonly style="width:100%;height:74px;background:#100c09;color:#ffd54f;border:1px solid #8e6b35;border-radius:8px;padding:8px;font-family:monospace;font-size:11px;resize:none">${code}</textarea>
+            <div style="display:flex;justify-content:flex-end;margin:6px 0 14px">
+              <button class="btn-primary" data-action="copy-save-code">📋 Copy Save Code</button>
+            </div>
+            <div style="font-size:12px;color:#d5c5a8;margin-bottom:8px">
+              <strong>2. Restore Save Code:</strong> Tempel kode backup di bawah lalu klik Restore.
+            </div>
+            <textarea id="import-save-box" placeholder="Paste your Save Code here..." style="width:100%;height:74px;background:#100c09;color:#f4ebd9;border:1px solid #8e6b35;border-radius:8px;padding:8px;font-family:monospace;font-size:11px;resize:none"></textarea>
+            <div style="display:flex;justify-content:flex-end;margin-top:8px">
+              <button class="btn-secondary" style="border-color:#52f294;color:#8bf5b5" data-action="restore-save-code">📥 Restore Save</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   private renderChroniclesMapModal(): string {
@@ -1417,6 +1454,30 @@ export class UIController {
           soundEngine.play('select');
           this.activeModal = 'raid';
           this.render();
+        } else if (act === 'open-backup') {
+          soundEngine.play('select');
+          this.activeModal = 'backup';
+          this.render();
+        } else if (act === 'copy-save-code') {
+          const box = this.root.querySelector('#export-save-box') as HTMLTextAreaElement | null;
+          if (box) {
+            box.select();
+            navigator.clipboard?.writeText(box.value).catch(() => {});
+            soundEngine.play('gold_pickup');
+            this.showToast('📋 Save Code copied! Simpan di catatan HP kamu.');
+          }
+        } else if (act === 'restore-save-code') {
+          const box = this.root.querySelector('#import-save-box') as HTMLTextAreaElement | null;
+          if (box && importSaveCode(box.value, this.save)) {
+            soundEngine.play('victory');
+            haptics.success();
+            this.activeModal = null;
+            this.getScene()?.loadPreview(this.save);
+            this.showToast('✅ Save Data restored successfully!');
+          } else {
+            soundEngine.play('defeat');
+            this.showToast('❌ Kode Save tidak valid!');
+          }
         } else if (act === 'open-chronicles') {
           soundEngine.play('select');
           this.activeModal = 'chronicles_map';

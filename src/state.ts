@@ -82,6 +82,35 @@ export function persistSave(state: SaveState): void {
   }
 }
 
+export function exportSaveCode(state: SaveState): string {
+  const json = JSON.stringify(state);
+  const bytes = new TextEncoder().encode(json);
+  let bin = '';
+  bytes.forEach((b) => {
+    bin += String.fromCharCode(b);
+  });
+  return btoa(bin);
+}
+
+export function importSaveCode(rawCode: string, target: SaveState): boolean {
+  try {
+    const trimmed = rawCode.trim();
+    if (!trimmed) return false;
+    const bin = atob(trimmed);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as Partial<SaveState>;
+    if (!parsed || typeof parsed.gold !== 'number' || !parsed.roster) return false;
+    const base = createInitialSave();
+    Object.assign(target, base, parsed);
+    persistSave(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getSquadPower(state: SaveState): number {
   const syn = computeFactionSynergy(state.formation);
   const synMult = 1 + (syn.atkPct + syn.hpPct) / 200;
